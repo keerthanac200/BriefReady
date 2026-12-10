@@ -9,23 +9,23 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          'bg-primary text-primary-foreground shadow-sm hover:bg-[#162a54] active:scale-[0.99]',
+          'bg-primary text-primary-foreground shadow-xs hover:bg-[#19294e] active:scale-[0.99]',
         teal:
-          'bg-accent text-accent-foreground shadow-sm shadow-teal-600/20 hover:bg-teal-700 active:scale-[0.99]',
+          'bg-accent text-accent-foreground shadow-xs hover:bg-teal-700 active:scale-[0.99]',
         outline:
-          'border border-slate-200 bg-white text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900',
+          'border border-slate-200 bg-white text-slate-700 shadow-2xs hover:border-slate-300 hover:bg-slate-50 hover:text-[#101B35]',
         ghost:
-          'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+          'text-slate-600 hover:bg-slate-100 hover:text-[#101B35]',
         secondary:
           'bg-secondary text-secondary-foreground hover:bg-slate-200/80',
         destructive:
           'bg-destructive text-destructive-foreground shadow-xs hover:bg-red-700',
       },
       size: {
-        default: 'h-10 px-4 py-2',
-        sm: 'h-8 rounded-md px-3 text-xs',
-        lg: 'h-11 rounded-xl px-6 text-sm font-semibold',
-        icon: 'h-9 w-9',
+        default: 'h-9 px-4 py-2',
+        sm: 'h-8 rounded-lg px-3 text-xs',
+        lg: 'h-11 rounded-xl px-5 text-sm font-semibold',
+        icon: 'h-8 w-8',
       },
     },
     defaultVariants: {

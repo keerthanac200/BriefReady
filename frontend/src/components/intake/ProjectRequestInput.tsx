@@ -1,6 +1,6 @@
 import {
   AlertCircle,
-  CheckCircle2,
+  ArrowRight,
   Eraser,
   Loader2,
   MessageSquareText,
@@ -17,41 +17,28 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
+import { IntakePreviewPanel } from '@/components/intake/IntakePreviewPanel';
+import { SampleRequestCards } from '@/components/intake/SampleRequestCards';
 import { useBriefStore } from '@/store/useBriefStore';
-import type { SampleRequest } from '@/types/brief';
-
-const SAMPLE_REQUESTS: SampleRequest[] = [
-  {
-    id: 'saas-portal',
-    label: 'SaaS Client Portal',
-    text: 'Hi team, we need a B2B client portal where our customers can log in, view project milestones, download invoices, and message their account manager. We want it live in 6 weeks with clean branding (navy and white). Budget is around $12k, though we are unsure whether we need Stripe billing or just PDF invoice uploads first.',
-  },
-  {
-    id: 'ai-support',
-    label: 'AI Support Assistant',
-    text: 'We want an internal support dashboard that summarizes incoming customer tickets and drafts replies from our help docs. Needs Slack alerts for urgent bugs, role-based access for 15 agents, and exportable weekly metrics. Not sure yet which LLM provider or CRM integration to prioritize.',
-  },
-  {
-    id: 'ecommerce-mvp',
-    label: 'Custom Storefront MVP',
-    text: 'Looking to rebuild our specialty coffee subscription storefront. Customers should customize roast frequency, pause subscriptions, and redeem gift cards. Need fast mobile checkout and inventory sync with our warehouse, timeline flexible.',
-  },
-];
 
 export function ProjectRequestInput() {
   const {
     rawRequest,
+    selectedSampleId,
     status,
     errorMessage,
-    lastSubmittedAt,
+    analysis,
     setRawRequest,
+    selectSampleRequest,
     clearRequest,
     analyzeRequest,
+    setActiveWorkspace,
   } = useBriefStore();
 
   const isAnalyzing = status === 'analyzing';
+  const charCount = rawRequest.length;
   const trimmedLength = rawRequest.trim().length;
-  const wordCount = rawRequest.trim() ? rawRequest.trim().split(/\s+/).length : 0;
+  const wordCount = trimmedLength > 0 ? rawRequest.trim().split(/\s+/).length : 0;
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -59,155 +46,165 @@ export function ProjectRequestInput() {
   };
 
   return (
-    <section className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
-      {/* Intro Hero */}
-      <div className="mb-8 text-center">
-        <Badge variant="teal" className="mb-3 px-3 py-1">
+    <section className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+      {/* Hero Header */}
+      <div className="mx-auto mb-8 max-w-3xl text-center sm:mb-10">
+        <Badge variant="teal" className="mb-3 px-3 py-1 text-xs font-medium">
           <Sparkles className="h-3.5 w-3.5" />
-          Turn messy messages into clear project scopes
+          AI Requirement Intelligence Workspace
         </Badge>
-        <h1 className="text-3xl font-bold tracking-tight text-[#0f1e3d] sm:text-4xl">
-          Analyze a Client Project Request
+        <h1 className="font-display text-3xl font-bold tracking-tight text-[#101B35] sm:text-4xl lg:text-[42px] lg:leading-[1.15]">
+          Turn vague ideas into crystal-clear project plans.
         </h1>
-        <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">
-          Paste an unstructured email, meeting transcript, or Slack thread below. BriefReady
-          will classify requirements, highlight gaps, and prepare an actionable project brief.
+        <p className="mx-auto mt-3.5 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">
+          Paste any unstructured client email, RFP, or discovery note. BriefReady surfaces
+          confirmed scope, hidden ambiguities, deliverables, and a client-ready brief in seconds.
         </p>
       </div>
 
-      {/* Main Input Card */}
-      <Card className="overflow-hidden border-slate-200/90 shadow-md shadow-slate-900/5">
-        <div className="h-1.5 w-full bg-gradient-to-r from-[#0f1e3d] via-teal-600 to-teal-400" />
+      {/* Main Split Workspace */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        {/* Left: Input Card */}
+        <div className="space-y-6 lg:col-span-8">
+          <Card className="overflow-hidden border-slate-200/90 bg-white shadow-sm">
+            <form onSubmit={handleSubmit}>
+              <CardHeader className="border-b border-slate-100 pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700 border border-teal-200/70">
+                      <MessageSquareText className="h-4.5 w-4.5" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-base font-semibold text-[#101B35]">
+                        Client Project Request
+                      </CardTitle>
+                      <CardDescription className="text-xs sm:text-sm">
+                        Paste raw requirements, constraints, timelines, or open questions.
+                      </CardDescription>
+                    </div>
+                  </div>
 
-        <form onSubmit={handleSubmit}>
-          <CardHeader className="pb-4">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
-                  <MessageSquareText className="h-4 w-4" />
+                  <div className="flex items-center gap-2">
+                    {analysis && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => setActiveWorkspace('analysis')}
+                      >
+                        View Last Analysis
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+
+                    {rawRequest.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearRequest}
+                        disabled={isAnalyzing}
+                        className="text-slate-500 hover:text-slate-800"
+                      >
+                        <Eraser className="h-3.5 w-3.5" />
+                        Clear
+                      </Button>
+                    )}
+                  </div>
                 </div>
+              </CardHeader>
+
+              <CardContent className="space-y-4 pt-5">
                 <div>
-                  <CardTitle className="text-base sm:text-lg">Client Request Input</CardTitle>
-                  <CardDescription className="text-xs sm:text-sm">
-                    Include goals, constraints, timeline, or open questions if mentioned.
-                  </CardDescription>
-                </div>
-              </div>
+                  <label htmlFor="client-request-input" className="sr-only">
+                    Client project request
+                  </label>
+                  <Textarea
+                    id="client-request-input"
+                    value={rawRequest}
+                    onChange={(e) => setRawRequest(e.target.value)}
+                    disabled={isAnalyzing}
+                    rows={9}
+                    placeholder="Paste your client's message here...&#10;&#10;Example: &ldquo;We need a B2B customer portal where clients can track milestones, download invoices, and message their account manager. Target launch is 6 weeks on a $12k budget, though we're unsure about Stripe billing vs. PDF uploads.&rdquo;"
+                    aria-invalid={status === 'error'}
+                    className="min-h-[230px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white"
+                  />
 
-              {rawRequest.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-3 text-slate-500 tabular-nums">
+                      <span className="font-medium text-slate-700">{charCount} characters</span>
+                      <span aria-hidden="true" className="text-slate-300">
+                        •
+                      </span>
+                      <span>
+                        {wordCount} {wordCount === 1 ? 'word' : 'words'}
+                      </span>
+                    </div>
+
+                    <span className="text-slate-400">
+                      {trimmedLength < 20
+                        ? `Add at least ${20 - trimmedLength} more ${20 - trimmedLength === 1 ? 'character' : 'characters'} to analyze`
+                        : 'Ready to analyze'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Error State */}
+                {status === 'error' && errorMessage && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                    <div className="flex-1">
+                      <p className="font-medium">Unable to analyze request</p>
+                      <p className="mt-0.5 text-xs text-rose-700">{errorMessage}</p>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+
+              <CardFooter className="flex flex-col-reverse items-stretch justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-4 sm:flex-row sm:items-center">
+                <p className="text-xs text-slate-500">
+                  Structured mock preview active until backend AI endpoint is connected.
+                </p>
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={clearRequest}
+                  type="submit"
+                  variant="teal"
+                  size="lg"
                   disabled={isAnalyzing}
-                  className="self-start text-slate-500 hover:text-slate-800 sm:self-auto"
+                  className="w-full sm:w-auto"
                 >
-                  <Eraser className="h-3.5 w-3.5" />
-                  Clear
+                  {isAnalyzing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Analyzing Request...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      Analyze Request
+                    </>
+                  )}
                 </Button>
-              )}
-            </div>
+              </CardFooter>
+            </form>
+          </Card>
 
-            {/* Quick Sample Presets */}
-            <div className="mt-4 flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-xs font-medium text-slate-500">Try a sample:</span>
-              {SAMPLE_REQUESTS.map((sample) => (
-                <button
-                  key={sample.id}
-                  type="button"
-                  disabled={isAnalyzing}
-                  onClick={() => setRawRequest(sample.text)}
-                  className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-teal-300 hover:bg-teal-50/70 hover:text-teal-800 disabled:pointer-events-none disabled:opacity-50 cursor-pointer"
-                >
-                  {sample.label}
-                </button>
-              ))}
-            </div>
-          </CardHeader>
+          {/* 3 Sample Request Cards */}
+          <SampleRequestCards
+            selectedSampleId={selectedSampleId}
+            disabled={isAnalyzing}
+            onSelect={selectSampleRequest}
+          />
+        </div>
 
-          <CardContent className="space-y-4">
-            <div>
-              <label htmlFor="client-request-input" className="sr-only">
-                Client project request
-              </label>
-              <Textarea
-                id="client-request-input"
-                value={rawRequest}
-                onChange={(e) => setRawRequest(e.target.value)}
-                disabled={isAnalyzing}
-                rows={8}
-                placeholder="Example: &ldquo;Hi, we need a web portal for our clinic where patients can book appointments, upload lab results, and receive SMS reminders. Hoping to launch next quarter...&rdquo;"
-                aria-invalid={status === 'error'}
-                className="min-h-[200px] resize-y text-sm leading-relaxed"
-              />
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span>
-                  {trimmedLength === 0
-                    ? 'Empty state: paste a request or pick a sample above to get started.'
-                    : `${wordCount} ${wordCount === 1 ? 'word' : 'words'} • ${trimmedLength} characters`}
-                </span>
-                <span className="text-slate-400">Frontend state managed cleanly via Zustand</span>
-              </div>
-            </div>
-
-            {/* Validation / Error State */}
-            {status === 'error' && errorMessage && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-                <span>{errorMessage}</span>
-              </div>
-            )}
-
-            {/* Ready / Queued Feedback State for Initial Milestone */}
-            {status === 'ready' && (
-              <div
-                role="status"
-                className="flex items-start gap-3 rounded-xl border border-teal-200 bg-teal-50/80 px-4 py-3.5 text-sm text-teal-950"
-              >
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" />
-                <div className="space-y-0.5">
-                  <p className="font-medium">
-                    Request captured{lastSubmittedAt ? ` at ${lastSubmittedAt}` : ''}
-                  </p>
-                  <p className="text-xs text-teal-800">
-                    Your input is validated and stored in BriefReady. Ready to build the AI
-                    Requirements Analysis view next once you approve!
-                  </p>
-                </div>
-              </div>
-            )}
-          </CardContent>
-
-          <CardFooter className="flex flex-col-reverse items-stretch justify-between gap-3 border-t border-slate-100 bg-slate-50/60 px-6 py-4 sm:flex-row sm:items-center">
-            <p className="text-xs text-slate-500">
-              No sensitive API keys are stored in the frontend.
-            </p>
-            <Button
-              type="submit"
-              variant="teal"
-              size="lg"
-              disabled={isAnalyzing}
-              className="w-full sm:w-auto"
-            >
-              {isAnalyzing ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Analyzing Request...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  Analyze Request
-                </>
-              )}
-            </Button>
-          </CardFooter>
-        </form>
-      </Card>
+        {/* Right: Empty State / Visual Guide */}
+        <aside className="lg:col-span-4">
+          <IntakePreviewPanel hasInput={trimmedLength > 0} isAnalyzing={isAnalyzing} />
+        </aside>
+      </div>
     </section>
   );
 }

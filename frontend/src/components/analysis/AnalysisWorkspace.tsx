@@ -1,0 +1,237 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  CircleHelp,
+  FileSearch,
+  Sparkles,
+} from 'lucide-react';
+import { ClarificationQuestions } from '@/components/analysis/ClarificationQuestions';
+import { DeliverablesChecklist } from '@/components/analysis/DeliverablesChecklist';
+import { OriginalRequestViewer } from '@/components/analysis/OriginalRequestViewer';
+import { ProjectBriefEditor } from '@/components/analysis/ProjectBriefEditor';
+import { RequirementSectionCard } from '@/components/analysis/RequirementSectionCard';
+import { SummaryStatsCards } from '@/components/analysis/SummaryStatsCards';
+import { TechStackRecommendations } from '@/components/analysis/TechStackRecommendations';
+import { VaguenessIndicators } from '@/components/analysis/VaguenessIndicators';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { CopyButton } from '@/components/ui/copy-button';
+import { formatCompleteBrief } from '@/lib/formatBrief';
+import { useBriefStore } from '@/store/useBriefStore';
+
+export function AnalysisWorkspace() {
+  const { analysis, status, errorMessage, setActiveWorkspace, analyzeRequest } = useBriefStore();
+
+  if (status === 'analyzing') {
+    return (
+      <section className="mx-auto w-full max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
+            <Sparkles className="h-5 w-5 animate-pulse" />
+          </div>
+          <div>
+            <h1 className="font-display text-xl font-bold text-[#101B35]">
+              Analyzing Project Requirements...
+            </h1>
+            <p className="text-xs text-slate-500">
+              Extracting confirmed scope, contradictions, deliverables, and draft brief.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {[1, 2, 3, 4].map((item) => (
+            <div
+              key={item}
+              className="h-28 animate-pulse rounded-2xl border border-slate-200 bg-white p-5"
+            />
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="h-80 animate-pulse rounded-2xl border border-slate-200 bg-white lg:col-span-7" />
+          <div className="h-80 animate-pulse rounded-2xl border border-slate-200 bg-white lg:col-span-5" />
+        </div>
+      </section>
+    );
+  }
+
+  if (status === 'error' && !analysis) {
+    return (
+      <section className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
+        <Card className="border-rose-200 bg-white p-8">
+          <CardContent className="space-y-4 p-0">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+              <AlertTriangle className="h-6 w-6" />
+            </div>
+            <h1 className="font-display text-xl font-bold text-[#101B35]">Analysis Failed</h1>
+            <p className="text-sm text-slate-600">
+              {errorMessage ?? 'Something went wrong while analyzing this request.'}
+            </p>
+            <div className="flex justify-center gap-3 pt-2">
+              <Button variant="outline" onClick={() => setActiveWorkspace('request')}>
+                Back to Request
+              </Button>
+              <Button variant="teal" onClick={() => void analyzeRequest()}>
+                Retry Analysis
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </section>
+    );
+  }
+
+  if (!analysis) {
+    return (
+      <section className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
+        <Card className="border-slate-200/90 bg-white p-8 shadow-xs sm:p-10">
+          <CardContent className="space-y-4 p-0">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#101B35] text-teal-400">
+              <FileSearch className="h-6 w-6" />
+            </div>
+            <h1 className="font-display text-xl font-bold text-[#101B35]">
+              No Requirement Analysis Yet
+            </h1>
+            <p className="mx-auto max-w-md text-sm leading-relaxed text-slate-600">
+              Paste a client message or choose one of our sample project requests in the Request
+              Workspace to generate a complete requirement breakdown and project brief.
+            </p>
+            <div className="pt-2">
+              <Button variant="teal" size="lg" onClick={() => setActiveWorkspace('request')}>
+                <ArrowLeft className="h-4 w-4" />
+                Go to Request Workspace
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </section>
+    );
+  }
+
+  return (
+    <section className="mx-auto w-full max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      {/* Workspace Header */}
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs lg:flex-row lg:items-center">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="navy">{analysis.sourceLabel}</Badge>
+            <Badge variant="teal" className="tabular-nums">
+              {analysis.confidenceScore}% Clarity Score
+            </Badge>
+            {analysis.isMockPreview && (
+              <Badge variant="outline" className="text-[11px]">
+                Sample / Mock Preview · Backend AI Pending
+              </Badge>
+            )}
+          </div>
+          <h1 className="font-display text-xl font-bold tracking-tight text-[#101B35] sm:text-2xl">
+            {analysis.brief.projectTitle}
+          </h1>
+          <p className="text-xs text-slate-500">
+            Generated at {analysis.analyzedAt} using structured mock preview data. Connect{' '}
+            <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px] text-[#101B35]">
+              analysisService.ts
+            </code>{' '}
+            to switch to live AI output.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setActiveWorkspace('request')}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Edit Request
+          </Button>
+          <CopyButton
+            text={formatCompleteBrief(analysis)}
+            label="Copy Complete Brief"
+            copiedLabel="Complete Brief Copied"
+            variant="teal"
+            size="default"
+          />
+        </div>
+      </div>
+
+      {status === 'error' && errorMessage && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+        >
+          <span>{errorMessage}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void analyzeRequest()}>
+            Retry Analysis
+          </Button>
+        </div>
+      )}
+
+      {/* 1. Summary KPI Cards */}
+      <SummaryStatsCards analysis={analysis} />
+
+      {/* 2–6. Requirements Breakdown + Original Request & Vagueness Signals */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-7">
+          <RequirementSectionCard
+            id="confirmed-requirements"
+            title="Confirmed Requirements"
+            description="Explicitly requested features and constraints stated by the client."
+            category="confirmed"
+            icon={CheckCircle2}
+            items={analysis.confirmedRequirements}
+            emptyMessage="No confirmed requirements could be extracted from this request."
+          />
+
+          <RequirementSectionCard
+            id="unclear-requirements"
+            title="Unclear Requirements"
+            description="Statements that carry ambiguity or unresolved implementation choices."
+            category="unclear"
+            icon={AlertTriangle}
+            items={analysis.unclearRequirements}
+            emptyMessage="No unclear requirements flagged."
+          />
+
+          <RequirementSectionCard
+            id="missing-information"
+            title="Missing Information"
+            description="Essential project details absent from the client's original message."
+            category="missing"
+            icon={CircleHelp}
+            items={analysis.missingInformation}
+            emptyMessage="No critical information gaps detected."
+          />
+        </div>
+
+        <div className="space-y-6 lg:col-span-5">
+          <OriginalRequestViewer
+            originalRequest={analysis.originalRequest}
+            highlights={analysis.highlights}
+          />
+          <VaguenessIndicators indicators={analysis.vaguenessIndicators} />
+        </div>
+      </div>
+
+      {/* 7–8. Deliverables Checklist & Clarification Questions */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-6">
+          <DeliverablesChecklist deliverables={analysis.deliverables} />
+        </div>
+        <div className="lg:col-span-6">
+          <ClarificationQuestions questions={analysis.clarificationQuestions} />
+        </div>
+      </div>
+
+      {/* 9. Recommended Technologies & Tools */}
+      <TechStackRecommendations recommendations={analysis.techRecommendations} />
+
+      {/* 10–11. Editable Project Brief & Complete Copy Controls */}
+      <ProjectBriefEditor analysis={analysis} />
+    </section>
+  );
+}
