@@ -1,0 +1,74 @@
+import { Router } from 'express';
+import {
+  addChecklistItem,
+  addRequirement,
+  addTask,
+  createProject,
+  getProjectById,
+  listProjects,
+  updateChecklistItem,
+  updateProject,
+  updateRequirement,
+  updateTask,
+} from '../controllers/project.controller';
+import { requireAuth } from '../middlewares/auth.middleware';
+import { validateRequest } from '../middlewares/validate.middleware';
+import {
+  checklistItemIdParamSchema,
+  createChecklistItemBodySchema,
+  createProjectBodySchema,
+  createRequirementBodySchema,
+  createTaskBodySchema,
+  projectIdParamSchema,
+  requirementIdParamSchema,
+  taskIdParamSchema,
+  updateChecklistItemBodySchema,
+  updateProjectBodySchema,
+  updateRequirementBodySchema,
+  updateTaskBodySchema,
+} from '../schemas/project.schema';
+
+export const projectRouter = Router();
+
+projectRouter.use(requireAuth);
+
+projectRouter.get('/', listProjects);
+projectRouter.post('/', validateRequest({ body: createProjectBodySchema }), createProject);
+
+projectRouter.patch(
+  '/requirements/:requirementId',
+  validateRequest({ params: requirementIdParamSchema, body: updateRequirementBodySchema }),
+  updateRequirement
+);
+projectRouter.patch(
+  '/tasks/:taskId',
+  validateRequest({ params: taskIdParamSchema, body: updateTaskBodySchema }),
+  updateTask
+);
+projectRouter.patch(
+  '/checklist/:itemId',
+  validateRequest({ params: checklistItemIdParamSchema, body: updateChecklistItemBodySchema }),
+  updateChecklistItem
+);
+
+projectRouter.get('/:projectId', validateRequest({ params: projectIdParamSchema }), getProjectById);
+projectRouter.patch(
+  '/:projectId',
+  validateRequest({ params: projectIdParamSchema, body: updateProjectBodySchema }),
+  updateProject
+);
+projectRouter.post(
+  '/:projectId/requirements',
+  validateRequest({ params: projectIdParamSchema, body: createRequirementBodySchema }),
+  addRequirement
+);
+projectRouter.post(
+  '/:projectId/tasks',
+  validateRequest({ params: projectIdParamSchema, body: createTaskBodySchema }),
+  addTask
+);
+projectRouter.post(
+  '/:projectId/checklist',
+  validateRequest({ params: projectIdParamSchema, body: createChecklistItemBodySchema }),
+  addChecklistItem
+);

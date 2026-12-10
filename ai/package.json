@@ -1,0 +1,28 @@
+{
+  "name": "@briefready/ai",
+  "version": "0.1.0",
+  "description": "Isolated AI requirement intelligence and project brief analysis module for BriefReady",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "npm run build && node scripts/liveSmokeTest.cjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.9.0",
+    "zod": "^3.24.1",
+    "zod-to-json-schema": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
