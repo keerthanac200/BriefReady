@@ -6,6 +6,7 @@ import {
   FileSearch,
   Sparkles,
 } from 'lucide-react';
+import { CopyBriefPdfButton } from '@/components/analysis/CopyBriefPdfButton';
 import { ClarificationQuestions } from '@/components/analysis/ClarificationQuestions';
 import { DeliverablesChecklist } from '@/components/analysis/DeliverablesChecklist';
 import { OriginalRequestViewer } from '@/components/analysis/OriginalRequestViewer';
@@ -174,6 +175,7 @@ export function AnalysisWorkspace() {
             variant="teal"
             size="default"
           />
+          <CopyBriefPdfButton analysis={analysis} />
         </div>
       </div>
 
