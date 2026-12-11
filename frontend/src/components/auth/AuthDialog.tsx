@@ -1,27 +1,70 @@
-
 import { useState, type FormEvent } from 'react';
-import { signInWithEmail, signUpWithEmail } from '@/services/authService';
+import { PasswordInput } from '@/components/auth/PasswordInput';
+import {
+  sendPasswordResetEmail,
+  signInWithEmail,
+  signUpWithEmail,
+} from '@/services/authService';
 
 interface AuthDialogProps {
   onClose: () => void;
 }
 
+type AuthMode = 'login' | 'signup' | 'forgot';
+
+const headings: Record<AuthMode, { title: string; description: string }> = {
+  login: {
+    title: 'Welcome back',
+    description: 'Sign in to continue to your workspace.',
+  },
+  signup: {
+    title: 'Create your account',
+    description: 'Sign up using your email address and password.',
+  },
+  forgot: {
+    title: 'Reset your password',
+    description: 'Enter your registered email address.',
+  },
+};
+
 export function AuthDialog({ onClose }: AuthDialogProps) {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  function changeMode(nextMode: AuthMode) {
+    setMode(nextMode);
+    setResetSent(false);
+    setMessage('');
+    setError('');
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setLoading(true);
+    if (loading || resetSent) return;
+
     setMessage('');
     setError('');
 
+    if (mode === 'forgot' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    setLoading(true);
+
     try {
-      if (mode === 'signup') {
+      if (mode === 'forgot') {
+        await sendPasswordResetEmail(email);
+        setResetSent(true);
+        setMessage(
+          'Password reset instructions have been sent to your email address. Please check your inbox.'
+        );
+      } else if (mode === 'signup') {
         await signUpWithEmail(email, password);
         setMessage(
           'Account created! Please check your email and click the confirmation link before logging in.'
@@ -31,13 +74,26 @@ export function AuthDialog({ onClose }: AuthDialogProps) {
         onClose();
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Authentication failed. Please try again.'
-      );
+      const isRateLimit =
+        typeof err === 'object' && err !== null && 'status' in err && err.status === 429;
+
+      if (isRateLimit) {
+        setError('Too many requests. Please wait a while before trying again.');
+      } else {
+        setError(
+          err instanceof Error ? err.message : 'Authentication failed. Please try again.'
+        );
+      }
     } finally {
       setLoading(false);
     }
   }
+
+  const submitLabel = {
+    login: 'Sign In',
+    signup: 'Create Account',
+    forgot: resetSent ? 'Email Sent' : 'Send Reset Instructions',
+  }[mode];
 
   return (
     <div
@@ -57,12 +113,10 @@ export function AuthDialog({ onClose }: AuthDialogProps) {
             BriefReady Account
           </p>
           <h2 id="auth-title" className="text-2xl font-bold text-[#101B35]">
-            {mode === 'login' ? 'Welcome back' : 'Create your account'}
+            {headings[mode].title}
           </h2>
           <p className="mt-2 text-sm text-slate-500">
-            {mode === 'login'
-              ? 'Sign in to continue to your workspace.'
-              : 'Sign up using your email address and password.'}
+            {headings[mode].description}
           </p>
         </div>
 
@@ -77,28 +131,48 @@ export function AuthDialog({ onClose }: AuthDialogProps) {
               autoComplete="email"
               required
               value={email}
-              onChange={(event) => setEmail(event.target.value)}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                if (mode === 'forgot') {
+                  setResetSent(false);
+                  setMessage('');
+                  setError('');
+                }
+              }}
               placeholder="you@example.com"
               className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
             />
           </div>
 
-          <div>
-            <label htmlFor="auth-password" className="mb-1.5 block text-sm font-medium text-slate-700">
-              Password
-            </label>
-            <input
-              id="auth-password"
-              type="password"
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              required
-              minLength={6}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="Enter your password"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
-            />
-          </div>
+          {mode !== 'forgot' && (
+            <div>
+              <label htmlFor="auth-password" className="mb-1.5 block text-sm font-medium text-slate-700">
+                Password
+              </label>
+              <PasswordInput
+                key={mode}
+                id="auth-password"
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                required
+                minLength={6}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Enter your password"
+              />
+              {mode === 'login' && (
+                <div className="mt-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => changeMode('forgot')}
+                    disabled={loading}
+                    className="text-sm font-semibold text-teal-700 hover:underline"
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {error && (
             <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -114,29 +188,23 @@ export function AuthDialog({ onClose }: AuthDialogProps) {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || resetSent}
             className="w-full rounded-lg bg-[#101B35] px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading
-              ? 'Please wait...'
-              : mode === 'login'
-                ? 'Sign In'
-                : 'Create Account'}
+            {loading ? 'Please wait...' : submitLabel}
           </button>
         </form>
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          {mode === 'login' ? "Don't have an account?" : 'Already have an account?'}{' '}
+          {mode === 'login' && "Don't have an account? "}
+          {mode === 'signup' && 'Already have an account? '}
           <button
             type="button"
-            onClick={() => {
-              setMode(mode === 'login' ? 'signup' : 'login');
-              setMessage('');
-              setError('');
-            }}
+            disabled={loading}
+            onClick={() => changeMode(mode === 'login' ? 'signup' : 'login')}
             className="font-semibold text-teal-700 hover:underline"
           >
-            {mode === 'login' ? 'Sign Up' : 'Sign In'}
+            {mode === 'login' ? 'Sign Up' : mode === 'signup' ? 'Sign In' : 'Back to Sign In'}
           </button>
         </p>
 

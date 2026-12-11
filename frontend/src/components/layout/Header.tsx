@@ -26,7 +26,9 @@ export function Header() {
   const { activeWorkspace, setActiveWorkspace, analysis } = useBriefStore();
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [showAuthDialog, setShowAuthDialog] = useState(false);
+  const [showAuthDialog, setShowAuthDialog] = useState(() =>
+    new URLSearchParams(window.location.search).has('signin')
+  );
   const [authError, setAuthError] = useState('');
 
   useEffect(() => {
