@@ -119,23 +119,41 @@ export function AnalysisWorkspace() {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="navy">{analysis.sourceLabel}</Badge>
             <Badge variant="teal" className="tabular-nums">
-              {analysis.confidenceScore}% Clarity Score
+              {analysis.confidenceScore ?? "N/A"}{analysis.confidenceScore !== null && "%"} Clarity Score
             </Badge>
-            {analysis.isMockPreview && (
+            {analysis.isMockPreview ? (
               <Badge variant="outline" className="text-[11px]">
                 Sample / Mock Preview · Backend AI Pending
               </Badge>
+            ) : (
+              analysis.verifiedQuoteRate !== undefined && (
+                <Badge variant="confirmed" className="text-[11px] tabular-nums">
+                  {Math.round(analysis.verifiedQuoteRate * 100)}% Verified Quotes
+                </Badge>
+              )
             )}
           </div>
           <h1 className="font-display text-xl font-bold tracking-tight text-[#101B35] sm:text-2xl">
             {analysis.brief.projectTitle}
           </h1>
           <p className="text-xs text-slate-500">
-            Generated at {analysis.analyzedAt} using structured mock preview data. Connect{' '}
-            <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px] text-[#101B35]">
-              analysisService.ts
-            </code>{' '}
-            to switch to live AI output.
+            {analysis.isMockPreview ? (
+              <>
+                Generated at {analysis.analyzedAt} using structured mock preview data. Connect{' '}
+                <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px] text-[#101B35]">
+                  analysisService.ts
+                </code>{' '}
+                to switch to live AI output.
+              </>
+            ) : (
+              <>
+                Generated at {analysis.analyzedAt}
+                {analysis.modelUsed ? ` · Model: ${analysis.modelUsed}` : ''}
+                {analysis.unverifiedWarningsCount
+                  ? ` · ${analysis.unverifiedWarningsCount} unverified quote warning(s) flagged`
+                  : ''}
+              </>
+            )}
           </p>
         </div>
 

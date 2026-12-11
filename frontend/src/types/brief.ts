@@ -88,7 +88,7 @@ export interface AnalysisResult {
   id: string;
   sourceLabel: string;
   analyzedAt: string;
-  confidenceScore: number;
+  confidenceScore: number | null;
   originalRequest: string;
   confirmedRequirements: RequirementItem[];
   unclearRequirements: RequirementItem[];
@@ -100,4 +100,7 @@ export interface AnalysisResult {
   techRecommendations: TechRecommendation[];
   brief: EditableBrief;
   isMockPreview: boolean;
+  modelUsed?: string;
+  verifiedQuoteRate?: number;
+  unverifiedWarningsCount?: number;
 }
