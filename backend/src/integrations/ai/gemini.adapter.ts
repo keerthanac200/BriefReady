@@ -43,15 +43,20 @@ export class GeminiBriefAiAdapter implements DetailedAiAnalyzer {
     analysis: AiAnalysisResult;
     intelligence: BriefAnalysis;
   }> {
+     const additionalContext = input.additionalContext?.trim();
+
     const response = await this.service.analyze({
-      rawRequest: input.rawRequest,
+      rawRequest: additionalContext
+        ? `${input.rawRequest}\n\nAdditional context:\n${additionalContext}`
+        : input.rawRequest,
       projectContext: {
-        domain: input.projectType,
-        clientName: input.clientName,
-        requesterRole: input.projectTitle ? `Project: ${input.projectTitle}` : undefined,
+        domain: input.projectType?.trim().slice(0, 120) || undefined,
+        clientName: input.clientName?.trim().slice(0, 120) || undefined,
+        requesterRole: input.projectTitle?.trim()
+          ? `Project: ${input.projectTitle.trim()}`.slice(0, 120)
+          : undefined,
       },
     });
-
     if (!response.success) {
       throw new AppError(
         response.error.statusCodeHint,
