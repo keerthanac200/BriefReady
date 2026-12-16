@@ -1,5 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { AiAnalyzer } from '../integrations/ai/ai.interface';
+import type { BriefAnalysis } from '@briefready/ai';
+import type {
+  AiAnalyzer,
+  DetailedAiAnalyzer,
+} from '../integrations/ai/ai.interface';
 import { briefRepository } from '../repositories/brief.repo';
 import { projectRepository } from '../repositories/project.repo';
 import type {
@@ -44,17 +48,33 @@ export class BriefService {
       );
     }
 
-    const analysis = await this.aiService.analyzeRequest({
-      rawRequest: input.rawRequest,
-      projectTitle: input.projectTitle,
-      clientName: input.clientName,
-      projectType: input.projectType,
-      additionalContext: input.additionalContext,
-    });
+    let analysis;
+    let intelligence: BriefAnalysis | undefined;
+
+    if (isDetailedAiAnalyzer(this.aiService)) {
+      const detailed = await this.aiService.analyzeWithIntelligence({
+        rawRequest: input.rawRequest,
+        projectTitle: input.projectTitle,
+        clientName: input.clientName,
+        projectType: input.projectType,
+        additionalContext: input.additionalContext,
+      });
+      analysis = detailed.analysis;
+      intelligence = detailed.intelligence;
+    } else {
+      analysis = await this.aiService.analyzeRequest({
+        rawRequest: input.rawRequest,
+        projectTitle: input.projectTitle,
+        clientName: input.clientName,
+        projectType: input.projectType,
+        additionalContext: input.additionalContext,
+      });
+    }
 
     if (!input.save || !auth?.supabase || !auth?.userId) {
       return {
         analysis,
+        ...(intelligence ? { intelligence } : {}),
         saved: false,
       };
     }
@@ -94,6 +114,7 @@ export class BriefService {
 
     return {
       analysis,
+      ...(intelligence ? { intelligence } : {}),
       saved: true,
       projectId: targetProjectId,
       briefId: savedBrief.id,
@@ -116,6 +137,13 @@ export class BriefService {
   updateBrief(supabase: SupabaseClient, briefId: string, input: UpdateBriefInput) {
     return briefRepository.updateBrief(supabase, briefId, input);
   }
+}
+
+function isDetailedAiAnalyzer(service: AiAnalyzer): service is DetailedAiAnalyzer {
+  return (
+    'analyzeWithIntelligence' in service &&
+    typeof (service as DetailedAiAnalyzer).analyzeWithIntelligence === 'function'
+  );
 }
 
 export const briefService = new BriefService();
