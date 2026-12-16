@@ -1,3 +1,4 @@
+import type { BriefAnalysis } from '@briefready/ai';
 import { z } from 'zod';
 import { structuredBriefPayloadSchema } from '../../schemas/brief.schema';
 import type { AiAnalysisInput, AiAnalysisResult } from '../../types/ai-contract.types';
@@ -20,4 +21,15 @@ export const aiAnalysisResultSchema = structuredBriefPayloadSchema.extend({
  */
 export interface AiAnalyzer {
   analyzeRequest(input: AiAnalysisInput): Promise<AiAnalysisResult>;
+}
+
+/**
+ * Extended adapter interface that also exposes the full BriefAnalysis intelligence payload
+ * (verified quotes, contradictions, vagueness flags, clarity score, and toolkit suggestions).
+ */
+export interface DetailedAiAnalyzer extends AiAnalyzer {
+  analyzeWithIntelligence(input: AiAnalysisInput): Promise<{
+    analysis: AiAnalysisResult;
+    intelligence: BriefAnalysis;
+  }>;
 }

@@ -2,9 +2,10 @@ import { env } from '../../config/env';
 import type { AiAnalysisInput, AiAnalysisResult } from '../../types/ai-contract.types';
 import { AppError } from '../../utils/app-error';
 import { aiAnalysisResultSchema, type AiAnalyzer } from './ai.interface';
+import { GeminiBriefAiAdapter } from './gemini.adapter';
 
 export function isAiServiceConfigured(): boolean {
-  return Boolean(env.AI_SERVICE_URL);
+  return Boolean(env.GEMINI_API_KEY || env.AI_SERVICE_URL);
 }
 
 function validateAiOutput(payload: unknown): AiAnalysisResult {
@@ -110,6 +111,13 @@ export class InProcessAiAdapter implements AiAnalyzer {
 }
 
 export function createConfiguredAiClient(): AiAnalyzer | undefined {
+  if (env.GEMINI_API_KEY) {
+    return new GeminiBriefAiAdapter({
+      apiKey: env.GEMINI_API_KEY,
+      model: env.GEMINI_MODEL,
+      timeoutMs: env.AI_TIMEOUT_MS,
+    });
+  }
   if (!env.AI_SERVICE_URL) {
     return undefined;
   }
