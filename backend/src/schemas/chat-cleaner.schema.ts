@@ -8,7 +8,7 @@ export const cleanChatBodySchema = z.object({
     .string()
     .trim()
     .min(15, 'Conversation text must be at least 15 characters')
-    .max(50000, 'Conversation text cannot exceed 50,000 characters')
+    .max(40000, 'Conversation text cannot exceed 40,000 characters')
     .refine((text) => /[a-zA-Z0-9]{2,}/.test(text), {
       message: 'Conversation text must contain readable message content',
     }),

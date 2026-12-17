@@ -345,9 +345,9 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   }
   ```
 - **Validation Rules**:
-  - `rawConversation`: string, 15–50,000 chars, must contain readable alphanumeric content.
+  - `rawConversation`: string, 15–40,000 chars, must contain readable alphanumeric content.
   - `sourceType`: `'whatsapp' | 'email' | 'slack' | 'chat' | 'other'` (default `'chat'`).
-  - Prompt-injection protection: raw text is sanitized and wrapped in `<untrusted_client_conversation>` delimiters; instructions inside the conversation are ignored.
+  - Prompt-injection protection: raw text is sanitized and wrapped in `<conversation_input>` delimiters by `@briefready/ai`; instructions inside the conversation are ignored.
 - **Response (`200 OK`)**:
   ```json
   {
