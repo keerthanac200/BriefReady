@@ -6,9 +6,11 @@ import type {
   AnalyzeBriefInput,
   CreateBriefInput,
   ListBriefsQuery,
+  ListBriefVersionsQuery,
   UpdateBriefInput,
 } from '../schemas/brief.schema';
 import { AppError } from '../utils/app-error';
+import { normalizeStructuredAnalysis } from '../utils/brief-normalizer';
 
 export type AiServicePort = AiAnalyzer;
 
@@ -18,7 +20,7 @@ export interface AuthContext {
 }
 
 /**
- * Orchestrates the Round 2 brief generation and persistence workflows.
+ * Orchestrates brief generation, persistence, and version history workflows.
  */
 export class BriefService {
   constructor(private aiService?: AiAnalyzer) {}
@@ -36,11 +38,43 @@ export class BriefService {
       );
     }
 
+    if (input.save && auth?.supabase && auth?.userId && input.idempotencyKey) {
+      const existing = await briefRepository.findBriefByIdempotencyKey(
+        auth.supabase,
+        auth.userId,
+        input.idempotencyKey
+      );
+      if (existing) {
+        const existingBrief = await briefRepository.getBriefById(
+          auth.supabase,
+          existing.id,
+          auth.userId
+        );
+        return {
+          analysis: normalizeStructuredAnalysis(
+            existingBrief,
+            existingBrief.requirements,
+            existingBrief.deliverables,
+            existingBrief.checklist
+          ),
+          saved: true,
+          deduplicated: true,
+          projectId: existingBrief.project_id,
+          briefId: existingBrief.id,
+          brief: existingBrief,
+        };
+      }
+    }
+
+    if (input.save && input.projectId && auth?.supabase && auth?.userId) {
+      await projectRepository.getProjectById(auth.supabase, auth.userId, input.projectId);
+    }
+
     if (!this.aiService) {
       throw new AppError(
         503,
         'AI_SERVICE_NOT_CONNECTED',
-        'AI requirement analysis module is not connected yet. Complete the AI integration step to enable /api/briefs/analyze.'
+        'AI requirement analysis module is not connected yet. Configure GEMINI_API_KEY or AI_SERVICE_URL to enable /api/briefs/analyze.'
       );
     }
 
@@ -59,23 +93,16 @@ export class BriefService {
       };
     }
 
-    const targetProjectId =
-      input.projectId ??
-      (
-        await projectRepository.createProject(auth.supabase, auth.userId, {
-          name: input.projectTitle ?? analysis.title,
-          clientName: input.clientName,
-          projectType: input.projectType,
-        })
-      ).id;
-
-    const savedBrief = await briefRepository.createBriefWithChildren(
+    const savedResult = await projectRepository.saveProjectWithBrief(
       auth.supabase,
       auth.userId,
       {
-        projectId: targetProjectId,
+        projectId: input.projectId,
+        projectTitle: input.projectTitle ?? analysis.title,
+        clientName: input.clientName,
+        projectType: input.projectType,
         rawRequest: input.rawRequest,
-        structuredBrief: {
+        structuredAnalysis: {
           title: analysis.title,
           summary: analysis.summary,
           problemStatement: analysis.problemStatement,
@@ -89,32 +116,54 @@ export class BriefService {
           openQuestions: analysis.openQuestions,
           risks: analysis.risks,
         },
+        changeSummary: 'Initial AI brief analysis',
+        idempotencyKey: input.idempotencyKey,
+        allowDuplicate: input.allowDuplicate ?? true,
       }
     );
 
     return {
       analysis,
       saved: true,
-      projectId: targetProjectId,
-      briefId: savedBrief.id,
-      brief: savedBrief,
+      projectId: savedResult.project.id,
+      briefId: savedResult.brief?.id,
+      brief: savedResult.brief,
+      ...(savedResult.deduplicated ? { deduplicated: true } : {}),
     };
   }
 
-  listBriefs(supabase: SupabaseClient, query: ListBriefsQuery) {
-    return briefRepository.listBriefs(supabase, query);
+  listBriefs(supabase: SupabaseClient, query: ListBriefsQuery, userId?: string) {
+    return briefRepository.listBriefs(supabase, query, userId);
   }
 
-  getBriefById(supabase: SupabaseClient, briefId: string) {
-    return briefRepository.getBriefById(supabase, briefId);
+  getBriefById(supabase: SupabaseClient, briefId: string, userId?: string) {
+    return briefRepository.getBriefById(supabase, briefId, userId);
   }
 
   createBrief(supabase: SupabaseClient, userId: string, input: CreateBriefInput) {
     return briefRepository.createBriefWithChildren(supabase, userId, input);
   }
 
-  updateBrief(supabase: SupabaseClient, briefId: string, input: UpdateBriefInput) {
-    return briefRepository.updateBrief(supabase, briefId, input);
+  updateBrief(supabase: SupabaseClient, briefId: string, input: UpdateBriefInput, userId?: string) {
+    return briefRepository.updateBrief(supabase, briefId, input, userId);
+  }
+
+  listBriefVersions(
+    supabase: SupabaseClient,
+    userId: string,
+    briefId: string,
+    query: ListBriefVersionsQuery
+  ) {
+    return briefRepository.listBriefVersions(supabase, userId, briefId, query);
+  }
+
+  getBriefVersion(
+    supabase: SupabaseClient,
+    userId: string,
+    briefId: string,
+    versionIdentifier: string
+  ) {
+    return briefRepository.getBriefVersion(supabase, userId, briefId, versionIdentifier);
   }
 }
 

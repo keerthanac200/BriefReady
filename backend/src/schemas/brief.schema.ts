@@ -1,5 +1,28 @@
 import { z } from 'zod';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_PG_INT4 = 2147483647;
+
+export function isValidVersionIdentifier(value: string): boolean {
+  if (UUID_REGEX.test(value)) {
+    return true;
+  }
+  if (/^[1-9]\d{0,9}$/.test(value)) {
+    const num = Number(value);
+    return Number.isSafeInteger(num) && num >= 1 && num <= MAX_PG_INT4;
+  }
+  return false;
+}
+
+export const versionIdentifierSchema = z
+  .string()
+  .trim()
+  .min(1, 'version identifier is required')
+  .max(64)
+  .refine(isValidVersionIdentifier, {
+    message: `version parameter must be a positive integer (1..${MAX_PG_INT4}) or a valid UUID`,
+  });
+
 export const priorityLevelSchema = z.enum(['low', 'medium', 'high', 'critical']);
 
 export const requirementCategorySchema = z.enum([
@@ -67,20 +90,27 @@ export const analyzeBriefBodySchema = z.object({
   additionalContext: z.string().trim().max(5000).optional(),
   projectId: z.string().uuid('projectId must be a valid UUID').optional(),
   save: z.boolean().default(false),
+  idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  // Preserve Round 2 behavior where re-analyzing with save:true creates a fresh brief unless opt-out
+  allowDuplicate: z.boolean().optional().default(true),
 });
 
 export const createBriefBodySchema = z.object({
   projectId: z.string().uuid('projectId must be a valid UUID'),
   rawRequest: z.string().trim().min(10).max(25000),
   structuredBrief: structuredBriefPayloadSchema,
+  changeSummary: z.string().trim().max(300).optional(),
+  idempotencyKey: z.string().trim().min(4).max(128).optional(),
 });
 
 export const updateBriefBodySchema = z
   .object({
+    expectedVersion: z.number().int().min(1).max(MAX_PG_INT4).optional(),
+    rawRequest: z.string().trim().min(10).max(25000).optional(),
     title: z.string().trim().min(2).max(200).optional(),
     summary: z.string().trim().min(10).max(5000).optional(),
     problemStatement: z.string().trim().min(5).max(5000).optional(),
-    targetAudience: z.string().trim().max(1000).optional(),
+    targetAudience: z.string().trim().max(1000).nullable().optional(),
     goals: z.array(z.string().trim().min(1)).optional(),
     scope: z
       .object({
@@ -90,13 +120,26 @@ export const updateBriefBodySchema = z
       .optional(),
     assumptions: z.array(z.string().trim().min(1)).optional(),
     openQuestions: z.array(z.string().trim().min(1)).optional(),
+    risks: structuredBriefPayloadSchema.shape.risks.optional(),
+    requirements: z.array(extractedRequirementSchema).optional(),
+    deliverables: z.array(extractedDeliverableSchema).optional(),
+    checklist: z.array(checklistItemSchema).optional(),
+    changeSummary: z.string().trim().min(1).max(300).optional(),
   })
-  .refine((data) => Object.keys(data).length > 0, {
-    message: 'At least one field must be provided for update',
-  });
+  .refine(
+    (data) => Object.keys(data).some((key) => key !== 'changeSummary' && key !== 'expectedVersion'),
+    {
+      message: 'At least one field must be provided for update',
+    }
+  );
 
 export const briefIdParamSchema = z.object({
   briefId: z.string().uuid('briefId must be a valid UUID'),
+});
+
+export const briefVersionParamSchema = z.object({
+  briefId: z.string().uuid('briefId must be a valid UUID'),
+  version: versionIdentifierSchema,
 });
 
 export const listBriefsQuerySchema = z.object({
@@ -105,7 +148,14 @@ export const listBriefsQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+export const listBriefVersionsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export type StructuredBriefPayload = z.infer<typeof structuredBriefPayloadSchema>;
 export type AnalyzeBriefInput = z.infer<typeof analyzeBriefBodySchema>;
 export type CreateBriefInput = z.infer<typeof createBriefBodySchema>;
 export type UpdateBriefInput = z.infer<typeof updateBriefBodySchema>;
 export type ListBriefsQuery = z.infer<typeof listBriefsQuerySchema>;
+export type ListBriefVersionsQuery = z.infer<typeof listBriefVersionsQuerySchema>;

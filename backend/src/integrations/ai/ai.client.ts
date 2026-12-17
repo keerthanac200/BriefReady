@@ -2,9 +2,10 @@ import { env } from '../../config/env';
 import type { AiAnalysisInput, AiAnalysisResult } from '../../types/ai-contract.types';
 import { AppError } from '../../utils/app-error';
 import { aiAnalysisResultSchema, type AiAnalyzer } from './ai.interface';
+import { GeminiBriefClient } from './gemini-brief.client';
 
 export function isAiServiceConfigured(): boolean {
-  return Boolean(env.AI_SERVICE_URL);
+  return Boolean(env.AI_SERVICE_URL || env.GEMINI_API_KEY);
 }
 
 function validateAiOutput(payload: unknown): AiAnalysisResult {
@@ -26,7 +27,7 @@ function validateAiOutput(payload: unknown): AiAnalysisResult {
 }
 
 /**
- * HTTP adapter for calling Honnushree's standalone AI service.
+ * HTTP adapter for calling an external AI analysis microservice.
  */
 export class HttpAiClient implements AiAnalyzer {
   private readonly endpointUrl: string;
@@ -98,7 +99,7 @@ export class HttpAiClient implements AiAnalyzer {
 }
 
 /**
- * Adapter for calling Honnushree's AI module directly if imported as a TypeScript/JS function.
+ * Adapter for calling an AI module directly in-process.
  */
 export class InProcessAiAdapter implements AiAnalyzer {
   constructor(private readonly handler: (input: AiAnalysisInput) => Promise<unknown>) {}
@@ -110,13 +111,20 @@ export class InProcessAiAdapter implements AiAnalyzer {
 }
 
 export function createConfiguredAiClient(): AiAnalyzer | undefined {
-  if (!env.AI_SERVICE_URL) {
-    return undefined;
+  if (env.AI_SERVICE_URL) {
+    return new HttpAiClient(
+      env.AI_SERVICE_URL,
+      env.AI_SERVICE_API_KEY,
+      env.AI_TIMEOUT_MS,
+      env.AI_ANALYZE_PATH
+    );
   }
-  return new HttpAiClient(
-    env.AI_SERVICE_URL,
-    env.AI_SERVICE_API_KEY,
-    env.AI_TIMEOUT_MS,
-    env.AI_ANALYZE_PATH
-  );
+  if (env.GEMINI_API_KEY) {
+    return new GeminiBriefClient({
+      apiKey: env.GEMINI_API_KEY,
+      model: env.GEMINI_MODEL,
+      timeoutMs: env.AI_TIMEOUT_MS,
+    });
+  }
+  return undefined;
 }

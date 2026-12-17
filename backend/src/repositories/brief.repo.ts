@@ -1,15 +1,102 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { CreateBriefInput, ListBriefsQuery, UpdateBriefInput } from '../schemas/brief.schema';
+import type {
+  CreateBriefInput,
+  ListBriefsQuery,
+  ListBriefVersionsQuery,
+  StructuredBriefPayload,
+  UpdateBriefInput,
+} from '../schemas/brief.schema';
+import { AppError } from '../utils/app-error';
+import {
+  normalizeChecklistFromRows,
+  normalizeDeliverablesFromTaskRows,
+  normalizeRequirementsFromRows,
+  type LegacyChecklistRow,
+  type LegacyRequirementRow,
+  type LegacyTaskRow,
+} from '../utils/brief-normalizer';
+import { computeRequestHash } from '../utils/hash';
 import { mapSupabaseError, unwrapSingle } from './supabase-error';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_PG_INT4 = 2147483647;
+
+interface BriefRow {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  raw_request: string;
+  title: string;
+  summary: string;
+  problem_statement: string;
+  target_audience: string | null;
+  goals: string[];
+  scope: { inScope: string[]; outOfScope: string[] };
+  assumptions: string[];
+  open_questions: string[];
+  risks: Array<{
+    description: string;
+    severity: 'low' | 'medium' | 'high' | 'critical';
+    mitigation?: string;
+  }>;
+  structured_analysis?: StructuredBriefPayload | null;
+  raw_request_hash?: string | null;
+  approval_status: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function buildVersionSnapshot(
+  brief: Pick<
+    BriefRow,
+    | 'raw_request'
+    | 'title'
+    | 'summary'
+    | 'problem_statement'
+    | 'target_audience'
+    | 'goals'
+    | 'scope'
+    | 'assumptions'
+    | 'open_questions'
+    | 'risks'
+    | 'approval_status'
+    | 'version'
+  >,
+  requirements: unknown[],
+  deliverables: unknown[],
+  checklist: unknown[]
+) {
+  return {
+    version: brief.version,
+    rawRequest: brief.raw_request,
+    title: brief.title,
+    summary: brief.summary,
+    problemStatement: brief.problem_statement,
+    targetAudience: brief.target_audience,
+    goals: brief.goals ?? [],
+    scope: brief.scope ?? { inScope: [], outOfScope: [] },
+    assumptions: brief.assumptions ?? [],
+    openQuestions: brief.open_questions ?? [],
+    risks: brief.risks ?? [],
+    approvalStatus: brief.approval_status,
+    requirements,
+    deliverables,
+    checklist,
+  };
+}
+
 export class BriefRepository {
-  async listBriefs(supabase: SupabaseClient, query: ListBriefsQuery) {
+  async listBriefs(supabase: SupabaseClient, query: ListBriefsQuery, userId?: string) {
     let builder = supabase
       .from('briefs')
       .select('*')
       .order('created_at', { ascending: false })
       .range(query.offset, query.offset + query.limit - 1);
 
+    if (userId) {
+      builder = builder.eq('owner_id', userId);
+    }
     if (query.projectId) {
       builder = builder.eq('project_id', query.projectId);
     }
@@ -19,19 +106,31 @@ export class BriefRepository {
     return data ?? [];
   }
 
-  async getBriefById(supabase: SupabaseClient, briefId: string) {
-    const { data: brief, error } = await supabase
-      .from('briefs')
-      .select('*')
-      .eq('id', briefId)
-      .single();
+  async getBriefById(supabase: SupabaseClient, briefId: string, userId?: string) {
+    let briefQuery = supabase.from('briefs').select('*').eq('id', briefId);
+    if (userId) {
+      briefQuery = briefQuery.eq('owner_id', userId);
+    }
+    const { data: brief, error } = await briefQuery.single();
 
-    const verifiedBrief = unwrapSingle(brief, error, 'Brief');
+    const verifiedBrief = unwrapSingle<BriefRow>(brief, error, 'Brief');
 
     const [requirementsRes, tasksRes, checklistRes] = await Promise.all([
-      supabase.from('requirements').select('*').eq('brief_id', briefId).order('created_at', { ascending: true }),
-      supabase.from('tasks').select('*').eq('brief_id', briefId).order('created_at', { ascending: true }),
-      supabase.from('checklist_items').select('*').eq('brief_id', briefId).order('created_at', { ascending: true }),
+      supabase
+        .from('requirements')
+        .select('*')
+        .eq('brief_id', briefId)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('tasks')
+        .select('*')
+        .eq('brief_id', briefId)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('checklist_items')
+        .select('*')
+        .eq('brief_id', briefId)
+        .order('created_at', { ascending: true }),
     ]);
 
     if (requirementsRes.error) throw mapSupabaseError(requirementsRes.error, 'Requirements');
@@ -40,10 +139,26 @@ export class BriefRepository {
 
     return {
       ...verifiedBrief,
-      requirements: requirementsRes.data ?? [],
-      deliverables: tasksRes.data ?? [],
-      checklist: checklistRes.data ?? [],
+      requirements: (requirementsRes.data ?? []) as Array<LegacyRequirementRow & Record<string, unknown>>,
+      deliverables: (tasksRes.data ?? []) as Array<LegacyTaskRow & Record<string, unknown>>,
+      checklist: (checklistRes.data ?? []) as Array<LegacyChecklistRow & Record<string, unknown>>,
     };
+  }
+
+  async findBriefByIdempotencyKey(
+    supabase: SupabaseClient,
+    ownerId: string,
+    idempotencyKey: string
+  ) {
+    const { data, error } = await supabase
+      .from('briefs')
+      .select('id, project_id')
+      .eq('owner_id', ownerId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+
+    if (error) throw mapSupabaseError(error, 'Brief');
+    return data as { id: string; project_id: string } | null;
   }
 
   async createBriefWithChildren(
@@ -51,7 +166,28 @@ export class BriefRepository {
     ownerId: string,
     input: CreateBriefInput
   ) {
+    if (input.idempotencyKey) {
+      const existing = await this.findBriefByIdempotencyKey(
+        supabase,
+        ownerId,
+        input.idempotencyKey
+      );
+      if (existing) {
+        return this.getBriefById(supabase, existing.id, ownerId);
+      }
+    }
+
+    // Verify parent project ownership before inserting child brief rows
+    const { data: parentProject, error: parentError } = await supabase
+      .from('projects')
+      .select('id')
+      .eq('id', input.projectId)
+      .eq('owner_id', ownerId)
+      .single();
+    unwrapSingle(parentProject, parentError, 'Project');
+
     const { structuredBrief } = input;
+    const rawRequestHash = computeRequestHash([input.rawRequest, structuredBrief.title]);
 
     const { data: createdBrief, error: briefError } = await supabase
       .from('briefs')
@@ -68,86 +204,553 @@ export class BriefRepository {
         assumptions: structuredBrief.assumptions,
         open_questions: structuredBrief.openQuestions,
         risks: structuredBrief.risks,
+        structured_analysis: structuredBrief,
+        raw_request_hash: rawRequestHash,
+        idempotency_key: input.idempotencyKey ?? null,
+        version: 1,
       })
       .select('*')
       .single();
 
-    const brief = unwrapSingle(createdBrief, briefError, 'Brief');
+    const brief = unwrapSingle<BriefRow>(createdBrief, briefError, 'Brief');
 
-    const requirementsRows = structuredBrief.requirements.map((req) => ({
-      project_id: input.projectId,
-      brief_id: brief.id,
-      owner_id: ownerId,
-      title: req.title,
-      description: req.description,
-      category: req.category,
-      priority: req.priority,
-    }));
+    // Compensating rollback ensures no orphan brief/partial children remain if a downstream step fails
+    try {
+      const requirementsRows = structuredBrief.requirements.map((req) => ({
+        project_id: input.projectId,
+        brief_id: brief.id,
+        owner_id: ownerId,
+        title: req.title,
+        description: req.description,
+        category: req.category,
+        priority: req.priority,
+      }));
 
-    const taskRows = structuredBrief.deliverables.map((deliverable) => ({
-      project_id: input.projectId,
-      brief_id: brief.id,
-      owner_id: ownerId,
-      title: deliverable.title,
-      description: deliverable.description,
-      acceptance_criteria: deliverable.acceptanceCriteria,
-      estimated_effort: deliverable.estimatedEffort ?? null,
-      priority: 'medium',
-      status: 'todo',
-    }));
+      const taskRows = structuredBrief.deliverables.map((deliverable) => ({
+        project_id: input.projectId,
+        brief_id: brief.id,
+        owner_id: ownerId,
+        title: deliverable.title,
+        description: deliverable.description,
+        acceptance_criteria: deliverable.acceptanceCriteria,
+        estimated_effort: deliverable.estimatedEffort ?? null,
+        priority: 'medium',
+        status: 'todo',
+      }));
 
-    const checklistRows = structuredBrief.checklist.map((item) => ({
-      project_id: input.projectId,
-      brief_id: brief.id,
-      owner_id: ownerId,
-      label: item.label,
-      category: item.category ?? null,
-      is_required: item.isRequired,
-    }));
+      const checklistRows = structuredBrief.checklist.map((item) => ({
+        project_id: input.projectId,
+        brief_id: brief.id,
+        owner_id: ownerId,
+        label: item.label,
+        category: item.category ?? null,
+        is_required: item.isRequired,
+      }));
 
-    const [reqInsert, taskInsert, checklistInsert] = await Promise.all([
-      requirementsRows.length > 0
-        ? supabase.from('requirements').insert(requirementsRows).select('*')
-        : Promise.resolve({ data: [], error: null }),
-      taskRows.length > 0
-        ? supabase.from('tasks').insert(taskRows).select('*')
-        : Promise.resolve({ data: [], error: null }),
-      checklistRows.length > 0
-        ? supabase.from('checklist_items').insert(checklistRows).select('*')
-        : Promise.resolve({ data: [], error: null }),
-    ]);
+      const [reqInsert, taskInsert, checklistInsert] = await Promise.all([
+        requirementsRows.length > 0
+          ? supabase.from('requirements').insert(requirementsRows).select('*')
+          : Promise.resolve({ data: [], error: null }),
+        taskRows.length > 0
+          ? supabase.from('tasks').insert(taskRows).select('*')
+          : Promise.resolve({ data: [], error: null }),
+        checklistRows.length > 0
+          ? supabase.from('checklist_items').insert(checklistRows).select('*')
+          : Promise.resolve({ data: [], error: null }),
+      ]);
 
-    if (reqInsert.error) throw mapSupabaseError(reqInsert.error, 'Requirements');
-    if (taskInsert.error) throw mapSupabaseError(taskInsert.error, 'Deliverables');
-    if (checklistInsert.error) throw mapSupabaseError(checklistInsert.error, 'Checklist items');
+      if (reqInsert.error) throw mapSupabaseError(reqInsert.error, 'Requirements');
+      if (taskInsert.error) throw mapSupabaseError(taskInsert.error, 'Deliverables');
+      if (checklistInsert.error) throw mapSupabaseError(checklistInsert.error, 'Checklist items');
 
-    return {
-      ...brief,
-      requirements: reqInsert.data ?? [],
-      deliverables: taskInsert.data ?? [],
-      checklist: checklistInsert.data ?? [],
-    };
+      const requirements = reqInsert.data ?? [];
+      const deliverables = taskInsert.data ?? [];
+      const checklist = checklistInsert.data ?? [];
+
+      await this.recordVersionSnapshot(supabase, {
+        brief,
+        ownerId,
+        changeSummary: input.changeSummary ?? 'Initial saved brief',
+        structuredAnalysis: structuredBrief,
+        requirements,
+        deliverables,
+        checklist,
+      });
+
+      await supabase
+        .from('projects')
+        .update({ updated_at: new Date().toISOString() })
+        .eq('id', input.projectId)
+        .eq('owner_id', ownerId);
+
+      return {
+        ...brief,
+        requirements,
+        deliverables,
+        checklist,
+      };
+    } catch (error) {
+      await this.cleanupPartialBrief(supabase, ownerId, brief.id);
+      throw error;
+    }
   }
 
-  async updateBrief(supabase: SupabaseClient, briefId: string, input: UpdateBriefInput) {
-    const payload: Record<string, unknown> = {};
-    if (input.title !== undefined) payload.title = input.title;
-    if (input.summary !== undefined) payload.summary = input.summary;
-    if (input.problemStatement !== undefined) payload.problem_statement = input.problemStatement;
-    if (input.targetAudience !== undefined) payload.target_audience = input.targetAudience;
-    if (input.goals !== undefined) payload.goals = input.goals;
-    if (input.scope !== undefined) payload.scope = input.scope;
-    if (input.assumptions !== undefined) payload.assumptions = input.assumptions;
-    if (input.openQuestions !== undefined) payload.open_questions = input.openQuestions;
+  async updateBrief(
+    supabase: SupabaseClient,
+    briefId: string,
+    input: UpdateBriefInput,
+    userId?: string
+  ) {
+    const existingWithChildren = await this.getBriefById(supabase, briefId, userId);
+    const ownerId = userId ?? existingWithChildren.owner_id;
 
+    if (
+      input.expectedVersion !== undefined &&
+      input.expectedVersion !== existingWithChildren.version
+    ) {
+      throw new AppError(
+        409,
+        'VERSION_CONFLICT',
+        `Brief version conflict: expected version ${input.expectedVersion}, but current version is ${existingWithChildren.version}`,
+        {
+          expectedVersion: input.expectedVersion,
+          currentVersion: existingWithChildren.version,
+        }
+      );
+    }
+
+    const nextRawRequest = input.rawRequest ?? existingWithChildren.raw_request;
+    const nextTitle = input.title ?? existingWithChildren.title;
+    const nextSummary = input.summary ?? existingWithChildren.summary;
+    const nextProblemStatement = input.problemStatement ?? existingWithChildren.problem_statement;
+    const nextTargetAudience =
+      input.targetAudience !== undefined
+        ? input.targetAudience
+        : existingWithChildren.target_audience;
+    const nextGoals = input.goals ?? existingWithChildren.goals;
+    const nextScope = input.scope ?? existingWithChildren.scope;
+    const nextAssumptions = input.assumptions ?? existingWithChildren.assumptions;
+    const nextOpenQuestions = input.openQuestions ?? existingWithChildren.open_questions;
+    const nextRisks = input.risks ?? existingWithChildren.risks;
+
+    const existingNormalizedRequirements =
+      existingWithChildren.structured_analysis?.requirements ??
+      normalizeRequirementsFromRows(existingWithChildren.requirements);
+    const existingNormalizedDeliverables =
+      existingWithChildren.structured_analysis?.deliverables ??
+      normalizeDeliverablesFromTaskRows(existingWithChildren.deliverables);
+    const existingNormalizedChecklist =
+      existingWithChildren.structured_analysis?.checklist ??
+      normalizeChecklistFromRows(existingWithChildren.checklist);
+
+    const updatedStructuredAnalysis: StructuredBriefPayload = {
+      ...(existingWithChildren.structured_analysis ?? {}),
+      title: nextTitle,
+      summary: nextSummary,
+      problemStatement: nextProblemStatement,
+      ...(nextTargetAudience ? { targetAudience: nextTargetAudience } : {}),
+      goals: nextGoals,
+      scope: nextScope,
+      assumptions: nextAssumptions,
+      openQuestions: nextOpenQuestions,
+      risks: nextRisks,
+      requirements: input.requirements ?? existingNormalizedRequirements,
+      deliverables: input.deliverables ?? existingNormalizedDeliverables,
+      checklist: input.checklist ?? existingNormalizedChecklist,
+    };
+
+    const rawRequestHash = computeRequestHash([nextRawRequest, nextTitle]);
+
+    // Prefer true single-transaction PostgreSQL RPC when deployed on Supabase
+    if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
+      const { data: rpcData, error: rpcError } = await supabase.rpc('update_brief_versioned', {
+        p_brief_id: briefId,
+        p_expected_version: input.expectedVersion ?? existingWithChildren.version,
+        p_raw_request: input.rawRequest ?? null,
+        p_raw_request_hash: rawRequestHash,
+        p_title: input.title ?? null,
+        p_summary: input.summary ?? null,
+        p_problem_statement: input.problemStatement ?? null,
+        p_set_target_audience: input.targetAudience !== undefined,
+        p_target_audience: input.targetAudience ?? null,
+        p_goals: input.goals ?? null,
+        p_scope: input.scope ?? null,
+        p_assumptions: input.assumptions ?? null,
+        p_open_questions: input.openQuestions ?? null,
+        p_risks: input.risks ?? null,
+        p_structured_analysis: updatedStructuredAnalysis,
+        p_replace_requirements: input.requirements !== undefined,
+        p_requirements: input.requirements ?? [],
+        p_replace_deliverables: input.deliverables !== undefined,
+        p_deliverables: input.deliverables ?? [],
+        p_replace_checklist: input.checklist !== undefined,
+        p_checklist: input.checklist ?? [],
+        p_change_summary: input.changeSummary ?? 'Updated project brief',
+      });
+
+      if (!rpcError && rpcData) {
+        return this.getBriefById(supabase, briefId, ownerId);
+      }
+
+      if (rpcError && rpcError.code !== 'PGRST202') {
+        if (rpcError.code === '40001' || rpcError.message.includes('VERSION_CONFLICT')) {
+          throw new AppError(
+            409,
+            'VERSION_CONFLICT',
+            'Brief was modified concurrently by another request. Reload the latest version and retry.'
+          );
+        }
+        if (rpcError.code === 'P0002') {
+          throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Brief not found');
+        }
+        throw mapSupabaseError(rpcError, 'Brief');
+      }
+    }
+
+    // Fallback JS path with optimistic locking BEFORE mutating child tables
+    const { data: existingVersionRow, error: versionLookupError } = await supabase
+      .from('brief_versions')
+      .select('id')
+      .eq('brief_id', briefId)
+      .eq('version', existingWithChildren.version)
+      .maybeSingle();
+
+    if (versionLookupError) {
+      throw mapSupabaseError(versionLookupError, 'Brief versions');
+    }
+
+    if (!existingVersionRow) {
+      try {
+        await this.recordVersionSnapshot(supabase, {
+          brief: existingWithChildren,
+          ownerId,
+          changeSummary: 'Snapshot before update',
+          structuredAnalysis: existingWithChildren.structured_analysis ?? null,
+          requirements: existingWithChildren.requirements,
+          deliverables: existingWithChildren.deliverables,
+          checklist: existingWithChildren.checklist,
+        });
+      } catch (snapErr) {
+        if (!(snapErr instanceof AppError && snapErr.code === 'DUPLICATE_RESOURCE')) {
+          throw snapErr;
+        }
+      }
+    }
+
+    const nextVersion = existingWithChildren.version + 1;
+
+    const payload: Record<string, unknown> = {
+      version: nextVersion,
+      raw_request: nextRawRequest,
+      raw_request_hash: rawRequestHash,
+      title: nextTitle,
+      summary: nextSummary,
+      problem_statement: nextProblemStatement,
+      target_audience: nextTargetAudience,
+      goals: nextGoals,
+      scope: nextScope,
+      assumptions: nextAssumptions,
+      open_questions: nextOpenQuestions,
+      risks: nextRisks,
+      structured_analysis: updatedStructuredAnalysis,
+    };
+
+    // Optimistic lock: only succeeds if version has not changed since read
     const { data, error } = await supabase
       .from('briefs')
       .update(payload)
       .eq('id', briefId)
+      .eq('owner_id', ownerId)
+      .eq('version', existingWithChildren.version)
       .select('*')
       .single();
 
-    return unwrapSingle(data, error, 'Brief');
+    if (error?.code === 'PGRST116' || (!error && !data)) {
+      throw new AppError(
+        409,
+        'VERSION_CONFLICT',
+        'Brief was modified concurrently by another request. Reload the latest version and retry.'
+      );
+    }
+    const updatedBrief = unwrapSingle<BriefRow>(data, error, 'Brief');
+
+    let nextRequirements: unknown[] = existingWithChildren.requirements;
+    let nextDeliverables: unknown[] = existingWithChildren.deliverables;
+    let nextChecklist: unknown[] = existingWithChildren.checklist;
+
+    try {
+      if (input.requirements !== undefined) {
+        const { error: delReqError } = await supabase
+          .from('requirements')
+          .delete()
+          .eq('brief_id', briefId)
+          .eq('owner_id', ownerId);
+        if (delReqError) throw mapSupabaseError(delReqError, 'Requirements');
+
+        if (input.requirements.length > 0) {
+          const { data: insertedReqs, error: insReqError } = await supabase
+            .from('requirements')
+            .insert(
+              input.requirements.map((req) => ({
+                project_id: existingWithChildren.project_id,
+                brief_id: briefId,
+                owner_id: ownerId,
+                title: req.title,
+                description: req.description,
+                category: req.category,
+                priority: req.priority,
+              }))
+            )
+            .select('*');
+          if (insReqError) throw mapSupabaseError(insReqError, 'Requirements');
+          nextRequirements = insertedReqs ?? [];
+        } else {
+          nextRequirements = [];
+        }
+      }
+
+      if (input.deliverables !== undefined) {
+        const { error: delTaskError } = await supabase
+          .from('tasks')
+          .delete()
+          .eq('brief_id', briefId)
+          .eq('owner_id', ownerId);
+        if (delTaskError) throw mapSupabaseError(delTaskError, 'Deliverables');
+
+        if (input.deliverables.length > 0) {
+          const { data: insertedTasks, error: insTaskError } = await supabase
+            .from('tasks')
+            .insert(
+              input.deliverables.map((del) => ({
+                project_id: existingWithChildren.project_id,
+                brief_id: briefId,
+                owner_id: ownerId,
+                title: del.title,
+                description: del.description,
+                acceptance_criteria: del.acceptanceCriteria,
+                estimated_effort: del.estimatedEffort ?? null,
+                priority: 'medium',
+                status: 'todo',
+              }))
+            )
+            .select('*');
+          if (insTaskError) throw mapSupabaseError(insTaskError, 'Deliverables');
+          nextDeliverables = insertedTasks ?? [];
+        } else {
+          nextDeliverables = [];
+        }
+      }
+
+      if (input.checklist !== undefined) {
+        const { error: delChecklistError } = await supabase
+          .from('checklist_items')
+          .delete()
+          .eq('brief_id', briefId)
+          .eq('owner_id', ownerId);
+        if (delChecklistError) throw mapSupabaseError(delChecklistError, 'Checklist items');
+
+        if (input.checklist.length > 0) {
+          const { data: insertedChecklist, error: insChecklistError } = await supabase
+            .from('checklist_items')
+            .insert(
+              input.checklist.map((item) => ({
+                project_id: existingWithChildren.project_id,
+                brief_id: briefId,
+                owner_id: ownerId,
+                label: item.label,
+                category: item.category ?? null,
+                is_required: item.isRequired,
+              }))
+            )
+            .select('*');
+          if (insChecklistError) throw mapSupabaseError(insChecklistError, 'Checklist items');
+          nextChecklist = insertedChecklist ?? [];
+        } else {
+          nextChecklist = [];
+        }
+      }
+
+      await this.recordVersionSnapshot(supabase, {
+        brief: updatedBrief,
+        ownerId,
+        changeSummary: input.changeSummary ?? 'Updated project brief',
+        structuredAnalysis: updatedStructuredAnalysis,
+        requirements: nextRequirements,
+        deliverables: nextDeliverables,
+        checklist: nextChecklist,
+      });
+    } catch (err) {
+      // Revert brief row back to prior version if child updates or snapshot failed
+      await supabase
+        .from('briefs')
+        .update({
+          version: existingWithChildren.version,
+          raw_request: existingWithChildren.raw_request,
+          raw_request_hash: existingWithChildren.raw_request_hash ?? null,
+          title: existingWithChildren.title,
+          summary: existingWithChildren.summary,
+          problem_statement: existingWithChildren.problem_statement,
+          target_audience: existingWithChildren.target_audience,
+          goals: existingWithChildren.goals,
+          scope: existingWithChildren.scope,
+          assumptions: existingWithChildren.assumptions,
+          open_questions: existingWithChildren.open_questions,
+          risks: existingWithChildren.risks,
+          structured_analysis: existingWithChildren.structured_analysis ?? null,
+        })
+        .eq('id', briefId)
+        .eq('owner_id', ownerId);
+      throw err;
+    }
+
+    await supabase
+      .from('projects')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', updatedBrief.project_id)
+      .eq('owner_id', ownerId);
+
+    return {
+      ...updatedBrief,
+      requirements: nextRequirements,
+      deliverables: nextDeliverables,
+      checklist: nextChecklist,
+    };
+  }
+
+  async listBriefVersions(
+    supabase: SupabaseClient,
+    userId: string,
+    briefId: string,
+    query: ListBriefVersionsQuery
+  ) {
+    const { data: brief, error: briefError } = await supabase
+      .from('briefs')
+      .select('id')
+      .eq('id', briefId)
+      .eq('owner_id', userId)
+      .single();
+    unwrapSingle(brief, briefError, 'Brief');
+
+    const { data, error, count } = await supabase
+      .from('brief_versions')
+      .select('id, brief_id, project_id, version, title, change_summary, created_by, created_at', {
+        count: 'exact',
+      })
+      .eq('brief_id', briefId)
+      .eq('owner_id', userId)
+      .order('version', { ascending: false })
+      .range(query.offset, query.offset + query.limit - 1);
+
+    if (error) throw mapSupabaseError(error, 'Brief versions');
+
+    const total = count ?? (data?.length ?? 0);
+    return {
+      items: data ?? [],
+      meta: {
+        total,
+        limit: query.limit,
+        offset: query.offset,
+        hasMore: query.offset + (data?.length ?? 0) < total,
+      },
+    };
+  }
+
+  async getBriefVersion(
+    supabase: SupabaseClient,
+    userId: string,
+    briefId: string,
+    versionIdentifier: string
+  ) {
+    const { data: brief, error: briefError } = await supabase
+      .from('briefs')
+      .select('id')
+      .eq('id', briefId)
+      .eq('owner_id', userId)
+      .single();
+    unwrapSingle(brief, briefError, 'Brief');
+
+    let builder = supabase
+      .from('brief_versions')
+      .select('*')
+      .eq('brief_id', briefId)
+      .eq('owner_id', userId);
+
+    if (/^[1-9]\d{0,9}$/.test(versionIdentifier)) {
+      const versionNumber = Number(versionIdentifier);
+      if (!Number.isSafeInteger(versionNumber) || versionNumber < 1 || versionNumber > MAX_PG_INT4) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          `version parameter must be a positive integer between 1 and ${MAX_PG_INT4}`
+        );
+      }
+      builder = builder.eq('version', versionNumber);
+    } else if (UUID_REGEX.test(versionIdentifier)) {
+      builder = builder.eq('id', versionIdentifier);
+    } else {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        `version parameter must be a positive integer (1..${MAX_PG_INT4}) or a valid UUID`
+      );
+    }
+
+    const { data, error } = await builder.single();
+    return unwrapSingle(data, error, 'Brief version');
+  }
+
+  private async cleanupPartialBrief(
+    supabase: SupabaseClient,
+    ownerId: string,
+    briefId: string
+  ): Promise<void> {
+    await Promise.allSettled([
+      supabase.from('requirements').delete().eq('brief_id', briefId).eq('owner_id', ownerId),
+      supabase.from('tasks').delete().eq('brief_id', briefId).eq('owner_id', ownerId),
+      supabase.from('checklist_items').delete().eq('brief_id', briefId).eq('owner_id', ownerId),
+      supabase.from('briefs').delete().eq('id', briefId).eq('owner_id', ownerId),
+    ]);
+  }
+
+  private async recordVersionSnapshot(
+    supabase: SupabaseClient,
+    params: {
+      brief: BriefRow;
+      ownerId: string;
+      changeSummary: string;
+      structuredAnalysis: unknown;
+      requirements: unknown[];
+      deliverables: unknown[];
+      checklist: unknown[];
+    }
+  ) {
+    const { brief, ownerId, changeSummary, structuredAnalysis, requirements, deliverables, checklist } =
+      params;
+
+    const { error } = await supabase.from('brief_versions').insert({
+      brief_id: brief.id,
+      project_id: brief.project_id,
+      owner_id: ownerId,
+      version: brief.version,
+      change_summary: changeSummary,
+      raw_request: brief.raw_request,
+      title: brief.title,
+      summary: brief.summary,
+      problem_statement: brief.problem_statement,
+      target_audience: brief.target_audience,
+      goals: brief.goals ?? [],
+      scope: brief.scope ?? { inScope: [], outOfScope: [] },
+      assumptions: brief.assumptions ?? [],
+      open_questions: brief.open_questions ?? [],
+      risks: brief.risks ?? [],
+      structured_analysis: structuredAnalysis ?? null,
+      snapshot: buildVersionSnapshot(brief, requirements, deliverables, checklist),
+      created_by: ownerId,
+    });
+
+    if (error) {
+      throw mapSupabaseError(error, 'Brief version');
+    }
   }
 }
 
