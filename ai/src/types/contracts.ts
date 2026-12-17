@@ -1,4 +1,9 @@
 import type { BriefAnalysis } from "../schemas/analysisSchema";
+import type { MessyChatExtraction } from "../schemas/messyChatSchema";
+import type {
+  BriefComparison,
+  BriefVersionSnapshot,
+} from "../schemas/versionComparisonSchema";
 
 /**
  * Token usage metrics returned by the Gemini API for cost and quota monitoring.
@@ -69,6 +74,20 @@ export interface ClarificationAnswerInput {
 }
 
 /**
+ * Origin of the rawRequest text passed to standard brief analysis.
+ */
+export type BriefInputSource = "text" | "voice_transcript" | "cleaned_chat";
+
+/**
+ * Optional speech-to-text metadata supplied when inputSource is "voice_transcript".
+ */
+export interface VoiceMetadataInput {
+  wasTranscriptEdited?: boolean;
+  language?: string;
+  durationSeconds?: number;
+}
+
+/**
  * Input contract expected by BriefAnalysisService.analyze().
  * Aishwarya's Express controller forwards validated request data in this shape.
  */
@@ -79,6 +98,10 @@ export interface AnalyzeBriefInput {
   projectContext?: ProjectContextInput;
   /** Optional answers to previously generated clarification questions. */
   clarificationAnswers?: ClarificationAnswerInput[];
+  /** Optional source channel tag (e.g., "voice_transcript" for Feature 3). */
+  inputSource?: BriefInputSource;
+  /** Optional transcription metadata for voice-based requirement input. */
+  voiceMetadata?: VoiceMetadataInput;
 }
 
 /**
@@ -139,6 +162,61 @@ export interface IBriefAnalysisService {
   analyze(input: AnalyzeBriefInput): Promise<AnalyzeBriefResponse>;
 }
 
+/**
+ * Structured message item optionally supplied to Messy Chat Cleaner.
+ */
+export interface ConversationMessageInput {
+  messageRef?: string;
+  sender?: string;
+  timestamp?: string;
+  text: string;
+}
+
+export type ConversationSourceType =
+  | "whatsapp"
+  | "email"
+  | "slack_or_chat"
+  | "meeting_notes"
+  | "mixed"
+  | "unknown";
+
+/**
+ * Input contract for Feature 2 (Messy Chat Cleaner).
+ */
+export interface MessyChatInput {
+  rawConversation?: string;
+  messages?: ConversationMessageInput[];
+  sourceType?: ConversationSourceType;
+  projectContext?: ProjectContextInput;
+}
+
+export type MessyChatResponse =
+  | { success: true; data: MessyChatExtraction }
+  | { success: false; error: SerializedAIError };
+
+export interface IMessyChatCleanerService {
+  cleanConversation(input: MessyChatInput): Promise<MessyChatResponse>;
+}
+
+/**
+ * Input contract for Feature 1 (Project Version Comparison).
+ */
+export interface CompareBriefVersionsInput {
+  previousVersion: BriefVersionSnapshot;
+  currentVersion: BriefVersionSnapshot;
+  projectTitle?: string;
+}
+
+export type CompareBriefVersionsResponse =
+  | { success: true; data: BriefComparison }
+  | { success: false; error: SerializedAIError };
+
+export interface IBriefVersionComparisonService {
+  compareVersions(
+    input: CompareBriefVersionsInput
+  ): Promise<CompareBriefVersionsResponse>;
+}
+
 export type {
   BriefAnalysis,
   ClarityScore,
@@ -146,3 +224,14 @@ export type {
   UnverifiedClaimWarning,
   VerifiedEvidence,
 } from "../schemas/analysisSchema";
+
+export type {
+  ChatUnverifiedClaimWarning,
+  MessyChatExtraction,
+  VerifiedChatEvidence,
+} from "../schemas/messyChatSchema";
+
+export type {
+  BriefComparison,
+  BriefVersionSnapshot,
+} from "../schemas/versionComparisonSchema";

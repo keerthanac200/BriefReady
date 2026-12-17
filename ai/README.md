@@ -101,3 +101,26 @@ export default router;
   - `error.code`: `"INVALID_INPUT"` | `"MISSING_CONFIG"` | `"UNSAFE_ENVIRONMENT"` | `"RATE_LIMITED"` | `"TIMEOUT"` | `"SCHEMA_VALIDATION_FAILED"` | `"PROVIDER_ERROR"`
   - `error.statusCodeHint`: `400`, `429`, `500`, `502`, or `504`
   - `error.retryable`: boolean
+
+---
+
+## Round 3 Workflows
+
+### 1. Project Version Comparison (`createBriefVersionComparisonService`)
+
+Compares two saved `BriefVersionSnapshot` objects (`previousVersion`, `currentVersion`) and returns `BriefComparison`:
+- Identifies `newRequirements`, `removedRequirements`, `modifiedRequirements`, `deadlineChanges`, `deliverableChanges`, `constraintChanges`, `contradictions`, `unchangedRequirements`, and `changeSummary`.
+- Includes `snapshotFromBriefAnalysis(analysis, { versionLabel })` to convert Round 2 `BriefAnalysis` payloads into comparison snapshots.
+- Short-circuits deterministically (`shortCircuitedNoDiff: true`) without calling Gemini when both snapshots are identical.
+
+### 2. Messy Chat Cleaner (`createMessyChatCleanerService`)
+
+Extracts structured requirements from WhatsApp threads, emails, Slack chats, and unstructured messages (`rawConversation` or `messages[]`):
+- Classifies into `projectRequirements` (`confirmed` | `reasonable_interpretation` | `unclear`), `deliverables`, `deadlines` (`active` | `superseded` | `tentative`), `clientExpectations`, `technicalRequirements`, `budgetInformation`, `constraints`, `missingInformation`, `contradictoryRequirements`, `irrelevantMessages`, and `clarificationQuestions`.
+- Verifies all supporting quotes deterministically (`verifyChatExtractionEvidence`) and demotes unverified `confirmed` items to `unclear`.
+- Defends against embedded prompt-injection text (`promptInjectionDetected`).
+- Includes `buildBriefInputFromChatExtraction(extraction)` to optionally feed cleaned output into `BriefAnalysisService.analyze()`.
+
+### 3. Voice-Based Requirement Input (Reuses `BriefAnalysisService.analyze`)
+
+Pass reviewed speech-to-text transcripts directly to `briefAnalyzer.analyze()` with `inputSource: "voice_transcript"` and optional `voiceMetadata` (`{ wasTranscriptEdited, language, durationSeconds }`). No separate brief-analysis pipeline is required.

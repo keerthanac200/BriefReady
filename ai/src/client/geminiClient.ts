@@ -1,4 +1,5 @@
 import { ApiError, GoogleGenAI } from "@google/genai";
+import type { ZodTypeAny } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ResolvedGeminiConfig } from "../config/geminiConfig";
 import { ModelBriefAnalysisSchema } from "../schemas/analysisSchema";
@@ -17,6 +18,9 @@ import { extractJsonObject } from "../utils/jsonExtractor";
 export interface GeminiCompletionParams {
   systemPrompt: string;
   userPrompt: string;
+  responseJsonSchema?: Record<string, unknown>;
+  temperature?: number;
+  maxTokens?: number;
 }
 
 export interface GeminiGenerationResult {
@@ -52,13 +56,15 @@ export interface GenAIModelsAdapter {
 }
 
 /**
- * Generates a Gemini-compatible JSON Schema from ModelBriefAnalysisSchema.
+ * Generates a Gemini-compatible JSON Schema from any Zod schema.
  * Strips JSON Schema keywords not listed in Gemini's responseJsonSchema subset
- * (such as $schema and minLength), while Zod enforces full constraints at runtime.
+ * (such as $schema, minLength, maxLength), while Zod enforces full constraints at runtime.
  */
-export function buildAnalysisResponseJsonSchema(): Record<string, unknown> {
+export function buildGeminiResponseJsonSchema(
+  zodSchema: ZodTypeAny
+): Record<string, unknown> {
   // Cast avoids TS2589 deep recursive comparison between zod root and zod/v3 in zod@3.25+.
-  const schemaArg = ModelBriefAnalysisSchema as unknown as Parameters<
+  const schemaArg = zodSchema as unknown as Parameters<
     typeof zodToJsonSchema
   >[0];
   const rawSchema = zodToJsonSchema(schemaArg, {
@@ -66,6 +72,13 @@ export function buildAnalysisResponseJsonSchema(): Record<string, unknown> {
   }) as Record<string, unknown>;
 
   return sanitizeSchemaForGemini(rawSchema) as Record<string, unknown>;
+}
+
+/**
+ * Generates a Gemini-compatible JSON Schema from ModelBriefAnalysisSchema.
+ */
+export function buildAnalysisResponseJsonSchema(): Record<string, unknown> {
+  return buildGeminiResponseJsonSchema(ModelBriefAnalysisSchema);
 }
 
 function sanitizeSchemaForGemini(node: unknown): unknown {
@@ -171,10 +184,10 @@ export class GeminiClient implements IGeminiClient {
       contents: params.userPrompt,
       config: {
         systemInstruction: params.systemPrompt,
-        temperature: this.config.temperature,
-        maxOutputTokens: this.config.maxTokens,
+        temperature: params.temperature ?? this.config.temperature,
+        maxOutputTokens: params.maxTokens ?? this.config.maxTokens,
         responseMimeType: "application/json",
-        responseJsonSchema: this.responseJsonSchema,
+        responseJsonSchema: params.responseJsonSchema ?? this.responseJsonSchema,
         abortSignal: AbortSignal.timeout(this.config.timeoutMs),
       },
     });
