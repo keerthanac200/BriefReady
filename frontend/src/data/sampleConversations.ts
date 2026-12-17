@@ -2,13 +2,13 @@ import type { SampleConversation } from '@/types/chatCleaner';
 
 /**
  * Sample unstructured client conversations used solely to populate the Chat Cleaner
- * input textarea for UI testing. They do not simulate or hardcode AI extraction output.
+ * input textarea for UI testing.
  */
 export const SAMPLE_CONVERSATIONS: SampleConversation[] = [
   {
     id: 'whatsapp-clinic',
     label: 'WhatsApp Thread · Dental Clinic Portal',
-    sourceFormat: 'whatsapp',
+    sourceType: 'whatsapp',
     description: 'Noisy WhatsApp messages mixed with greetings, scheduling chatter, and real scope.',
     text: `[10:14 AM] Dr. Mehta: Hey!! Good morning, sorry was stuck with a root canal patient lol
 [10:15 AM] Dr. Mehta: Anyway, remember we talked about revamping our clinic website?
@@ -23,7 +23,7 @@ export const SAMPLE_CONVERSATIONS: SampleConversation[] = [
   {
     id: 'email-logistics',
     label: 'Email Chain · B2B Logistics Dashboard',
-    sourceFormat: 'email',
+    sourceType: 'email',
     description: 'Forwarded multi-stakeholder email thread with constraints and expectations.',
     text: `From: Priya Nair <priya@swiftfreight.in>
 Subject: Re: Re: Fwd: Fleet Tracker UI Revamp - quick thoughts

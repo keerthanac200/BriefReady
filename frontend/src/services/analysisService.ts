@@ -1,4 +1,5 @@
 import { buildMockAnalysis } from '@/data/mockAnalysis';
+import { ApiError, apiRequest } from '@/services/apiClient';
 import type {
   AnalysisResult,
   ClarificationQuestion,
@@ -9,6 +10,9 @@ import type {
   TechRecommendation,
   VaguenessIndicator,
 } from '@/types/brief';
+
+export const MIN_ANALYZE_REQUEST_LENGTH = 20;
+export const MAX_ANALYZE_REQUEST_LENGTH = 15000;
 
 interface BackendEvidenceItem {
   quote: string;
@@ -119,6 +123,7 @@ interface BackendContractAnalysis {
   title: string;
   summary: string;
   problemStatement: string;
+  targetAudience?: string;
   goals: string[];
   scope: { inScope: string[]; outOfScope: string[] };
   requirements: Array<{
@@ -129,7 +134,14 @@ interface BackendContractAnalysis {
   }>;
   deliverables: Array<{
     title: string;
+    description?: string;
+    acceptanceCriteria?: string[];
     estimatedEffort?: string;
+  }>;
+  checklist?: Array<{
+    label: string;
+    category?: string;
+    isRequired?: boolean;
   }>;
   assumptions: string[];
   openQuestions: string[];
@@ -145,63 +157,73 @@ interface BackendContractAnalysis {
   };
 }
 
-interface BackendAnalyzeEnvelope {
-  success: boolean;
-  data?: {
-    analysis: BackendContractAnalysis;
-    intelligence?: BackendBriefIntelligence;
-  };
-  error?: {
-    code?: string;
-    message?: string;
-  };
+interface BackendAnalyzeData {
+  analysis: BackendContractAnalysis;
+  intelligence?: BackendBriefIntelligence;
+  saved?: boolean;
+  projectId?: string;
+  briefId?: string;
+}
+
+export interface AnalyzeRequestOptions {
+  projectTitle?: string;
+  clientName?: string;
+  projectType?: string;
+  additionalContext?: string;
 }
 
 /**
  * Frontend analysis service boundary.
- * Calls the secure backend POST /api/briefs/analyze endpoint by default
- * (never holding or exposing GEMINI_API_KEY in browser code).
+ * Calls POST /api/briefs/analyze (optionalAuth) with save: false for normal analysis.
  */
 export async function analyzeProjectRequest(
   rawRequest: string,
-  sampleId: string | null
+  sampleId: string | null,
+  options: AnalyzeRequestOptions = {}
 ): Promise<AnalysisResult> {
   const trimmedRequest = rawRequest.trim();
+
+  if (trimmedRequest.length < MIN_ANALYZE_REQUEST_LENGTH) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `Please provide at least ${MIN_ANALYZE_REQUEST_LENGTH} characters of project context so BriefReady can extract meaningful requirements.`
+    );
+  }
+
+  if (trimmedRequest.length > MAX_ANALYZE_REQUEST_LENGTH) {
+    throw new ApiError(
+      400,
+      'AI_INPUT_VALIDATION_ERROR',
+      `Project request exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmedRequest.length.toLocaleString()} characters). Please shorten it before analyzing.`
+    );
+  }
 
   if (import.meta.env.VITE_USE_MOCK_ANALYSIS === 'true') {
     await new Promise((resolve) => setTimeout(resolve, 600));
     return buildMockAnalysis(trimmedRequest, sampleId ?? null);
   }
 
-  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/api/briefs/analyze`;
+  const requestBody: Record<string, unknown> = {
+    rawRequest: trimmedRequest,
+    save: false,
+  };
+  if (options.projectTitle?.trim()) requestBody.projectTitle = options.projectTitle.trim();
+  if (options.clientName?.trim()) requestBody.clientName = options.clientName.trim();
+  if (options.projectType?.trim()) requestBody.projectType = options.projectType.trim();
+  if (options.additionalContext?.trim()) {
+    requestBody.additionalContext = options.additionalContext.trim();
+  }
 
-  const response = await fetch(endpoint, {
+  const { data } = await apiRequest<BackendAnalyzeData>('/api/briefs/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      rawRequest: trimmedRequest,
-      save: false,
-    }),
+    auth: 'optional',
+    body: JSON.stringify(requestBody),
   });
 
-  let payload: BackendAnalyzeEnvelope;
-  try {
-    payload = (await response.json()) as BackendAnalyzeEnvelope;
-  } catch {
-    throw new Error(`Unexpected response from analysis API (HTTP ${response.status}).`);
-  }
-
-  if (!response.ok || !payload.success || !payload.data) {
-    throw new Error(
-      payload.error?.message ??
-        `Unable to analyze project request (HTTP ${response.status}).`
-    );
-  }
-
-  const { analysis, intelligence } = payload.data;
+  const { analysis, intelligence } = data;
   if (intelligence) {
-    return mapIntelligenceToUiResult(trimmedRequest, sampleId, intelligence);
+    return mapIntelligenceToUiResult(trimmedRequest, sampleId, intelligence, analysis);
   }
 
   return mapContractFallbackToUiResult(trimmedRequest, sampleId, analysis);
@@ -210,7 +232,8 @@ export async function analyzeProjectRequest(
 function mapIntelligenceToUiResult(
   originalRequest: string,
   sampleId: string | null,
-  intel: BackendBriefIntelligence
+  intel: BackendBriefIntelligence,
+  analysisContract?: BackendContractAnalysis
 ): AnalysisResult {
   const confirmedRequirements: RequirementItem[] = intel.requirements.confirmed.map((req) => ({
     id: req.id,
@@ -377,7 +400,7 @@ function mapIntelligenceToUiResult(
         nextStepParts.join('\n\n') || 'Confirm open clarification questions with the client.',
     },
     isMockPreview: false,
-    modelUsed: intel.meta.modelUsed,
+    modelUsed: intel.meta.modelUsed ?? analysisContract?.modelMetadata?.model,
     verifiedQuoteRate: intel.meta.verifiedQuoteRate,
     unverifiedWarningsCount: intel.unverifiedClaimWarnings.length,
   };
@@ -388,6 +411,24 @@ function mapContractFallbackToUiResult(
   sampleId: string | null,
   analysis: BackendContractAnalysis
 ): AnalysisResult {
+  const scopeParts: string[] = [];
+  if (analysis.scope.inScope.length > 0) {
+    scopeParts.push(`Confirmed Scope:\n• ${analysis.scope.inScope.join('\n• ')}`);
+  }
+  if (analysis.scope.outOfScope.length > 0) {
+    scopeParts.push(`Out of Scope:\n• ${analysis.scope.outOfScope.join('\n• ')}`);
+  }
+
+  const nextStepParts: string[] = [];
+  if (analysis.assumptions.length > 0) {
+    nextStepParts.push(`Assumptions:\n• ${analysis.assumptions.join('\n• ')}`);
+  }
+  if (analysis.risks.length > 0) {
+    nextStepParts.push(
+      `Risks:\n• ${analysis.risks.map((r) => `${r.description} (${r.severity})`).join('\n• ')}`
+    );
+  }
+
   return {
     id: `analysis-${Date.now()}`,
     sourceLabel: sampleId ? `Sample: ${sampleId}` : 'Live AI Analysis',
@@ -406,7 +447,14 @@ function mapContractFallbackToUiResult(
     unclearRequirements: [],
     missingInformation: [],
     highlights: [],
-    vaguenessIndicators: [],
+    vaguenessIndicators: analysis.risks.map((risk, index) => ({
+      id: `risk-${index + 1}`,
+      type: 'vagueness' as const,
+      phrase: risk.description,
+      explanation: risk.description,
+      severity: risk.severity === 'critical' ? 'high' : risk.severity,
+      recommendation: risk.mitigation ?? 'Confirm mitigation with client.',
+    })),
     deliverables: analysis.deliverables.map((del, index) => ({
       id: `del-${index + 1}`,
       title: del.title,
@@ -426,9 +474,9 @@ function mapContractFallbackToUiResult(
     brief: {
       projectTitle: analysis.title,
       executiveSummary: analysis.summary,
-      scopeOverview: analysis.scope.inScope.join('\n• '),
-      timelineAndBudget: 'Not specified',
-      nextSteps: [...analysis.assumptions, ...analysis.risks.map((r) => `Risk: ${r.description}`)].join("\n"),
+      scopeOverview: scopeParts.join('\n\n') || analysis.problemStatement,
+      timelineAndBudget: analysis.problemStatement || 'Not specified',
+      nextSteps: nextStepParts.join('\n\n') || 'Confirm open questions with the client.',
     },
     isMockPreview: false,
     modelUsed: analysis.modelMetadata?.model,

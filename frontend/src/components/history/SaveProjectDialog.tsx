@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { BookmarkPlus, Loader2, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { AlertTriangle, BookmarkPlus, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useBriefStore } from '@/store/useBriefStore';
@@ -25,30 +25,58 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
     analysis,
     isSavingProject,
     saveProjectError,
+    saveProjectDuplicate,
     saveCurrentAnalysisAsProject,
     clearSaveStatus,
   } = useBriefStore();
 
-  const [name, setName] = useState(
-    () => analysis?.brief.projectTitle || 'Untitled BriefReady Project'
-  );
+  const [name, setName] = useState('');
   const [projectType, setProjectType] = useState('Web Application');
   const [clientName, setClientName] = useState('');
-  const [description, setDescription] = useState(
-    () => analysis?.brief.executiveSummary || ''
-  );
+  const [description, setDescription] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !analysis) return;
+
+    setName(analysis.brief.projectTitle || 'Untitled BriefReady Project');
+    setProjectType('Web Application');
+    setClientName('');
+    setDescription(analysis.brief.executiveSummary || '');
+    setValidationError(null);
+  }, [
+    open,
+    analysis?.id,
+    analysis?.brief.projectTitle,
+    analysis?.brief.executiveSummary,
+  ]);
 
   if (!open || !analysis) return null;
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isSavingProject || !name.trim()) return;
+  async function submitSave(allowDuplicate: boolean) {
+    if (isSavingProject) return;
+
+    const trimmedName = name.trim();
+    const trimmedClientName = clientName.trim();
+
+    if (trimmedName.length < 2) {
+      setValidationError('Project title must be at least 2 characters.');
+      return;
+    }
+
+    if (trimmedClientName.length === 1) {
+      setValidationError('Client name must be at least 2 characters or left blank.');
+      return;
+    }
+
+    setValidationError(null);
 
     const saved = await saveCurrentAnalysisAsProject({
-      name: name.trim(),
+      name: trimmedName,
       projectType: projectType.trim() || undefined,
-      clientName: clientName.trim() || undefined,
+      clientName: trimmedClientName || undefined,
       description: description.trim() || undefined,
+      allowDuplicate,
     });
 
     if (saved) {
@@ -56,7 +84,14 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
     }
   }
 
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitSave(false);
+  }
+
   function handleClose() {
+    if (isSavingProject) return;
+    setValidationError(null);
     clearSaveStatus();
     onClose();
   }
@@ -117,7 +152,11 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
               minLength={2}
               maxLength={160}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                setValidationError(null);
+                if (saveProjectError || saveProjectDuplicate) clearSaveStatus();
+              }}
               disabled={isSavingProject}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
             />
@@ -134,7 +173,10 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
               <select
                 id="save-project-type"
                 value={projectType}
-                onChange={(e) => setProjectType(e.target.value)}
+                onChange={(e) => {
+                  setProjectType(e.target.value);
+                  if (saveProjectError || saveProjectDuplicate) clearSaveStatus();
+                }}
                 disabled={isSavingProject}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
               >
@@ -158,7 +200,11 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
                 type="text"
                 maxLength={120}
                 value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
+                onChange={(e) => {
+                  setClientName(e.target.value);
+                  setValidationError(null);
+                  if (saveProjectError || saveProjectDuplicate) clearSaveStatus();
+                }}
                 disabled={isSavingProject}
                 placeholder="e.g., Acme Corp"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
@@ -176,14 +222,60 @@ export function SaveProjectDialog({ open, onClose }: SaveProjectDialogProps) {
             <Textarea
               id="save-project-description"
               rows={3}
+              maxLength={2000}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                if (saveProjectError || saveProjectDuplicate) clearSaveStatus();
+              }}
               disabled={isSavingProject}
               className="min-h-[88px] resize-y text-sm"
             />
           </div>
 
-          {saveProjectError && (
+          {validationError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
+            >
+              {validationError}
+            </div>
+          )}
+
+          {saveProjectDuplicate && saveProjectError && (
+            <div
+              role="alert"
+              className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-semibold">Duplicate Project Detected (409)</p>
+                  <p className="mt-0.5 leading-relaxed">{saveProjectError}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={isSavingProject}
+                  onClick={() => void submitSave(true)}
+                >
+                  {isSavingProject ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Saving Anyway...
+                    </>
+                  ) : (
+                    'Save Anyway'
+                  )}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {!saveProjectDuplicate && saveProjectError && (
             <div
               role="alert"
               className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"

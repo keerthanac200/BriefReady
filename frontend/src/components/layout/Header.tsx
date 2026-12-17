@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FileCheck2,
   FolderKanban,
@@ -26,30 +26,56 @@ import { cn } from '@/lib/utils';
 import { useBriefStore } from '@/store/useBriefStore';
 
 export function Header() {
-  const { activeWorkspace, setActiveWorkspace, analysis, loadSavedProjects } = useBriefStore();
+  const {
+    activeWorkspace,
+    setActiveWorkspace,
+    analysis,
+    loadSavedProjects,
+    clearSessionHistory,
+  } = useBriefStore();
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [showAuthDialog, setShowAuthDialog] = useState(() =>
     new URLSearchParams(window.location.search).has('signin')
   );
   const [authError, setAuthError] = useState('');
+  const lastAuthUserIdRef = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
     let mounted = true;
 
-    const subscription = listenToAuthChanges((session) => {
-      if (mounted) {
-        setUserEmail(session?.user.email ?? null);
-        setAuthError('');
+    const subscription = listenToAuthChanges((session, event) => {
+      if (!mounted) return;
+
+      const nextUserId = session?.user.id ?? null;
+      const previousUserId = lastAuthUserIdRef.current;
+      lastAuthUserIdRef.current = nextUserId;
+
+      setUserEmail(session?.user.email ?? null);
+      setAuthError('');
+
+      if (event === 'SIGNED_OUT') {
+        clearSessionHistory();
         if (useBriefStore.getState().activeWorkspace === 'history') {
           void loadSavedProjects();
         }
+        return;
+      }
+
+      if (
+        event === 'SIGNED_IN' &&
+        previousUserId !== undefined &&
+        previousUserId !== nextUserId &&
+        useBriefStore.getState().activeWorkspace === 'history'
+      ) {
+        void loadSavedProjects();
       }
     });
 
     getCurrentSession()
       .then((session) => {
         if (mounted) {
+          lastAuthUserIdRef.current = session?.user.id ?? null;
           setUserEmail(session?.user.email ?? null);
         }
       })
@@ -61,7 +87,7 @@ export function Header() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [loadSavedProjects]);
+  }, [loadSavedProjects, clearSessionHistory]);
 
   async function handleSignOut() {
     setAuthError('');
@@ -213,9 +239,13 @@ export function Header() {
                 </>
               ) : (
                 <Badge variant="teal" className="text-[11px] sm:text-xs">
-                  <span className="sm:hidden">Preview</span>
+                  <span className="sm:hidden">
+                    {import.meta.env.VITE_USE_MOCK_ANALYSIS === 'true' ? 'Mock' : 'Live API'}
+                  </span>
                   <span className="hidden sm:inline">
-                    Frontend Preview Mode
+                    {import.meta.env.VITE_USE_MOCK_ANALYSIS === 'true'
+                      ? 'Mock Preview Mode'
+                      : 'Live API Mode'}
                   </span>
                 </Badge>
               )}

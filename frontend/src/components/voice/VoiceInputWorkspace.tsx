@@ -25,26 +25,39 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import {
+  MAX_ANALYZE_REQUEST_LENGTH,
+  MIN_ANALYZE_REQUEST_LENGTH,
+} from '@/services/analysisService';
+import { ApiError } from '@/services/apiClient';
+import {
   getBrowserSpeechRecognitionConstructor,
+  getPreferredRecorderMimeType,
   isMicrophoneCaptureSupported,
+  MAX_VOICE_DURATION_SECONDS,
   transcribeRecordedAudio,
-  VoiceTranscriptionPendingError,
 } from '@/services/voiceTranscriptionService';
 import { useBriefStore } from '@/store/useBriefStore';
 import type {
   SpeechRecognitionLike,
   VoiceErrorCode,
   VoiceRecordingStatus,
+  VoiceTranscriptionMode,
 } from '@/types/voice';
 
 const WAVEFORM_BAR_COUNT = 28;
 const IDLE_WAVEFORM = Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12);
-const MIN_REQUEST_LENGTH = 20;
+const DEFAULT_VOICE_CONTEXT = 'Transcribed from voice requirement input';
 
-const LANGUAGE_OPTIONS = [
-  { value: 'en-US', label: 'English (US)' },
-  { value: 'en-IN', label: 'English (India)' },
-  { value: 'en-GB', label: 'English (UK)' },
+const LANGUAGE_CODE_OPTIONS = [
+  { value: 'en-US', label: 'English (US) · en-US' },
+  { value: 'en-IN', label: 'English (India) · en-IN' },
+  { value: 'en-US,hi-IN', label: 'English + Hindi · en-US,hi-IN' },
+  { value: 'en-GB', label: 'English (UK) · en-GB' },
+];
+
+const MODE_OPTIONS: Array<{ value: VoiceTranscriptionMode; label: string }> = [
+  { value: 'smart', label: 'Smart Clean (remove filler words)' },
+  { value: 'verbatim', label: 'Verbatim (exact words)' },
 ];
 
 function formatDuration(totalSeconds: number): string {
@@ -54,7 +67,21 @@ function formatDuration(totalSeconds: number): string {
 }
 
 export function VoiceInputWorkspace() {
-  const { submitTextToAnalysis, status: analysisStatus } = useBriefStore();
+  const {
+    submitTextToAnalysis,
+    status: analysisStatus,
+    voiceDraft,
+    updateVoiceDraft,
+    clearVoiceDraftTranscript,
+  } = useBriefStore();
+
+  const {
+    transcript,
+    mode,
+    languageCodes,
+    analysisTemplate,
+    lastModelUsed,
+  } = voiceDraft;
 
   const speechCtor = useMemo(() => getBrowserSpeechRecognitionConstructor(), []);
   const micSupported = useMemo(() => isMicrophoneCaptureSupported(), []);
@@ -71,11 +98,10 @@ export function VoiceInputWorkspace() {
       ? null
       : 'This browser or insecure context does not support microphone capture (navigator.mediaDevices.getUserMedia). You can still type or paste your requirements below.'
   );
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
-  const [language, setLanguage] = useState('en-US');
   const [durationSeconds, setDurationSeconds] = useState(0);
   const [waveformLevels, setWaveformLevels] = useState<number[]>(IDLE_WAVEFORM);
-  const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -89,6 +115,19 @@ export function VoiceInputWorkspace() {
   const manualStopRef = useRef(false);
   const durationRef = useRef(0);
   const baseTranscriptRef = useRef('');
+  const speechFallbackRef = useRef('');
+  const transcriptRef = useRef('');
+  const interimTranscriptRef = useRef('');
+  const recordingStatusRef = useRef<VoiceRecordingStatus>(recordingStatus);
+  const modeRef = useRef<VoiceTranscriptionMode>(mode);
+  const languageCodesRef = useRef(languageCodes);
+  const stopRecordingRef = useRef<() => void>(() => {});
+
+  recordingStatusRef.current = recordingStatus;
+  modeRef.current = mode;
+  languageCodesRef.current = languageCodes;
+  transcriptRef.current = transcript;
+  interimTranscriptRef.current = interimTranscript;
 
   const isRecording = recordingStatus === 'recording';
   const isRequesting = recordingStatus === 'requesting_permission';
@@ -180,25 +219,35 @@ export function VoiceInputWorkspace() {
   }, []);
 
   const handleStopRecording = useCallback(() => {
-    if (!isRecording && !isRequesting) return;
+    const currentStatus = recordingStatusRef.current;
+    if (currentStatus !== 'recording' && currentStatus !== 'requesting_permission') return;
 
     manualStopRef.current = true;
     const finalDuration = durationRef.current;
 
-    if (interimTranscript.trim()) {
-      const combined = [transcript.trim(), interimTranscript.trim()]
-        .filter(Boolean)
-        .join(' ');
-      setTranscript(combined);
-      setInterimTranscript('');
+    const fallbackCaptured = [
+      speechFallbackRef.current.trim(),
+      interimTranscriptRef.current.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const preservedFallbackText = [baseTranscriptRef.current, fallbackCaptured]
+      .filter(Boolean)
+      .join(' ');
+
+    if (fallbackCaptured) {
+      transcriptRef.current = preservedFallbackText;
+      updateVoiceDraft({ transcript: preservedFallbackText });
     }
+    interimTranscriptRef.current = '';
+    setInterimTranscript('');
 
     const activeRecorder = recorderRef.current;
-    const shouldRunBackendFallback =
-      !speechCtor && activeRecorder && activeRecorder.state !== 'inactive';
-
-    if (shouldRunBackendFallback) {
+    if (activeRecorder && activeRecorder.state !== 'inactive') {
+      recordingStatusRef.current = 'processing';
       setRecordingStatus('processing');
+
       activeRecorder.onstop = async () => {
         const mimeType = activeRecorder.mimeType || 'audio/webm';
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
@@ -206,25 +255,67 @@ export function VoiceInputWorkspace() {
         cleanupAudioResources();
 
         try {
-          const result = await transcribeRecordedAudio({
+          const response = await transcribeRecordedAudio({
             audioBlob,
             mimeType,
+            mode: modeRef.current,
+            languageCodes: languageCodesRef.current,
             durationSeconds: finalDuration,
-            language,
+            sourceText: baseTranscriptRef.current || undefined,
           });
-          setTranscript((prev) =>
-            [prev.trim(), result.transcript.trim()].filter(Boolean).join('\n')
-          );
+
+          const nextText = baseTranscriptRef.current
+            ? `${baseTranscriptRef.current}\n${response.transcript}`.trim()
+            : response.transcript;
+
+          transcriptRef.current = nextText;
+          updateVoiceDraft({
+            transcript: nextText,
+            analysisTemplate: response.analysisPayloadTemplate,
+            lastModelUsed: response.modelMetadata?.model ?? null,
+          });
+          recordingStatusRef.current = 'idle';
           setRecordingStatus('idle');
           setErrorCode(null);
           setErrorMessage(null);
+          setFallbackNotice(null);
         } catch (err) {
-          if (err instanceof VoiceTranscriptionPendingError) {
-            setRecordingStatus('error');
-            setErrorCode('transcription_pending');
+          if (fallbackCaptured) {
+            transcriptRef.current = preservedFallbackText;
+            updateVoiceDraft({ transcript: preservedFallbackText });
+            recordingStatusRef.current = 'idle';
+            setRecordingStatus('idle');
+            setErrorCode(null);
+            setErrorMessage(null);
+            setFallbackNotice(
+              err instanceof Error
+                ? `Backend transcription unavailable (${err.message}). Preserved browser Speech Recognition fallback transcript.`
+                : 'Preserved browser Speech Recognition fallback transcript.'
+            );
+            return;
+          }
+
+          recordingStatusRef.current = 'error';
+          setRecordingStatus('error');
+          if (err instanceof ApiError) {
+            if (err.status === 413 || err.code === 'AUDIO_FILE_TOO_LARGE') {
+              setErrorCode('file_too_large');
+            } else if (
+              err.status === 415 ||
+              err.code === 'UNSUPPORTED_AUDIO_FORMAT'
+            ) {
+              setErrorCode('unsupported_format');
+            } else if (
+              err.status === 422 ||
+              err.code === 'TRANSCRIPTION_EMPTY' ||
+              err.code === 'TRANSCRIPTION_FAILED'
+            ) {
+              setErrorCode('transcription_empty');
+            } else {
+              setErrorCode('recording_error');
+            }
             setErrorMessage(err.message);
           } else {
-            setRecordingStatus('error');
             setErrorCode('recording_error');
             setErrorMessage(
               err instanceof Error
@@ -234,21 +325,17 @@ export function VoiceInputWorkspace() {
           }
         }
       };
+
       activeRecorder.stop();
       return;
     }
 
     cleanupAudioResources();
+    recordingStatusRef.current = 'idle';
     setRecordingStatus('idle');
-  }, [
-    cleanupAudioResources,
-    interimTranscript,
-    isRecording,
-    isRequesting,
-    language,
-    speechCtor,
-    transcript,
-  ]);
+  }, [cleanupAudioResources, updateVoiceDraft]);
+
+  stopRecordingRef.current = handleStopRecording;
 
   const handleStartRecording = async () => {
     if (!micSupported) {
@@ -263,12 +350,16 @@ export function VoiceInputWorkspace() {
     manualStopRef.current = false;
     setErrorCode(null);
     setErrorMessage(null);
+    setFallbackNotice(null);
     setValidationError(null);
     setInterimTranscript('');
     setDurationSeconds(0);
     durationRef.current = 0;
-    baseTranscriptRef.current = transcript.trim();
+    baseTranscriptRef.current = transcriptRef.current.trim();
+    speechFallbackRef.current = '';
+    interimTranscriptRef.current = '';
     audioChunksRef.current = [];
+    recordingStatusRef.current = 'requesting_permission';
     setRecordingStatus('requesting_permission');
 
     let stream: MediaStream;
@@ -305,7 +396,10 @@ export function VoiceInputWorkspace() {
 
     if (typeof MediaRecorder !== 'undefined') {
       try {
-        const recorder = new MediaRecorder(stream);
+        const preferredMime = getPreferredRecorderMimeType();
+        const recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
         recorderRef.current = recorder;
         recorder.ondataavailable = (event) => {
           if (event.data.size > 0) {
@@ -323,9 +417,7 @@ export function VoiceInputWorkspace() {
         const recognition = new speechCtor();
         recognition.continuous = true;
         recognition.interimResults = true;
-        recognition.lang = language;
-
-        let finalizedSegment = '';
+        recognition.lang = languageCodes.split(',')[0]?.trim() || 'en-US';
 
         recognition.onresult = (event) => {
           let nextFinal = '';
@@ -341,71 +433,36 @@ export function VoiceInputWorkspace() {
             }
           }
 
-          finalizedSegment = nextFinal.trim();
-          const combined = [baseTranscriptRef.current, finalizedSegment]
+          speechFallbackRef.current = nextFinal.trim();
+          const cleanInterim = nextInterim.trim();
+          const combined = [baseTranscriptRef.current, speechFallbackRef.current]
             .filter(Boolean)
             .join(' ');
-          setTranscript(combined);
-          setInterimTranscript(nextInterim.trim());
+          transcriptRef.current = combined;
+          interimTranscriptRef.current = cleanInterim;
+          updateVoiceDraft({ transcript: combined });
+          setInterimTranscript(cleanInterim);
         };
 
-        recognition.onerror = (event) => {
-          if (manualStopRef.current && event.error === 'aborted') return;
-
-          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-            cleanupAudioResources();
-            setRecordingStatus('error');
-            setErrorCode('permission_denied');
-            setErrorMessage(
-              'Speech recognition permission was blocked. Allow microphone access and retry.'
-            );
-            return;
-          }
-
-          if (event.error === 'audio-capture') {
-            cleanupAudioResources();
-            setRecordingStatus('error');
-            setErrorCode('no_microphone');
-            setErrorMessage('No microphone input was detected during recording.');
-            return;
-          }
-
-          if (event.error !== 'no-speech') {
-            cleanupAudioResources();
-            setRecordingStatus('error');
-            setErrorCode('recording_error');
-            setErrorMessage(
-              `Speech recognition encountered an error (${event.error}). You can edit the transcript manually or try recording again.`
-            );
-          }
-        };
-
-        recognition.onend = () => {
-          if (!manualStopRef.current) {
-            cleanupAudioResources();
-            setRecordingStatus('idle');
-          }
+        recognition.onerror = () => {
+          // Non-fatal: MediaRecorder still captures audio for /api/voice/transcribe
         };
 
         recognitionRef.current = recognition;
         recognition.start();
-      } catch (err) {
-        cleanupAudioResources();
-        setRecordingStatus('error');
-        setErrorCode('recording_error');
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Failed to start browser speech recognition.'
-        );
-        return;
+      } catch {
+        recognitionRef.current = null;
       }
     }
 
+    recordingStatusRef.current = 'recording';
     setRecordingStatus('recording');
     timerRef.current = window.setInterval(() => {
       durationRef.current += 1;
       setDurationSeconds(durationRef.current);
+      if (durationRef.current >= MAX_VOICE_DURATION_SECONDS) {
+        stopRecordingRef.current();
+      }
     }, 1000);
   };
 
@@ -418,16 +475,31 @@ export function VoiceInputWorkspace() {
       return;
     }
 
-    if (trimmed.length < MIN_REQUEST_LENGTH) {
+    if (trimmed.length < MIN_ANALYZE_REQUEST_LENGTH) {
       setValidationError(
-        `Please include at least ${MIN_REQUEST_LENGTH} characters of project details before analyzing.`
+        `Please include at least ${MIN_ANALYZE_REQUEST_LENGTH} characters of project details before analyzing.`
+      );
+      return;
+    }
+
+    if (trimmed.length > MAX_ANALYZE_REQUEST_LENGTH) {
+      setValidationError(
+        `Transcript exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmed.length.toLocaleString()} characters). Please shorten it before analyzing.`
       );
       return;
     }
 
     setValidationError(null);
-    await submitTextToAnalysis(trimmed, { autoAnalyze: true });
+    await submitTextToAnalysis(trimmed, {
+      autoAnalyze: true,
+      additionalContext:
+        analysisTemplate?.additionalContext ?? DEFAULT_VOICE_CONTEXT,
+    });
   };
+
+  const trimmedTranscriptLength = transcript.trim().length;
+  const isTranscriptOverLimit =
+    trimmedTranscriptLength > MAX_ANALYZE_REQUEST_LENGTH;
 
   const combinedDisplayPreview = interimTranscript
     ? `${transcript}${transcript ? ' ' : ''}${interimTranscript}`
@@ -461,11 +533,9 @@ export function VoiceInputWorkspace() {
                     Voice Recorder
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    {speechCtor
-                      ? 'Browser Speech Recognition + live microphone meter'
-                      : micSupported
-                        ? 'Microphone audio capture (backend transcription endpoint pending)'
-                        : 'Microphone capture unavailable in this environment'}
+                    {micSupported
+                      ? 'Uploads audio to /api/voice/transcribe (with browser speech fallback)'
+                      : 'Microphone capture unavailable in this environment'}
                   </CardDescription>
                 </div>
 
@@ -489,7 +559,7 @@ export function VoiceInputWorkspace() {
                     : isRequesting
                       ? 'Requesting Mic...'
                       : isProcessing
-                        ? 'Processing...'
+                        ? 'Transcribing...'
                         : 'Ready'}
                 </Badge>
               </div>
@@ -546,7 +616,7 @@ export function VoiceInputWorkspace() {
                     : isRequesting
                       ? 'Waiting for browser microphone permission...'
                       : isProcessing
-                        ? 'Finalizing recorded audio...'
+                        ? 'Transcribing recorded audio via /api/voice/transcribe...'
                         : 'Press the microphone or Start Recording below'}
                 </p>
 
@@ -568,27 +638,57 @@ export function VoiceInputWorkspace() {
                 </div>
               </div>
 
-              {/* Language & Start/Stop Controls */}
-              <div>
-                <label
-                  htmlFor="voice-language"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
-                >
-                  Recognition Language
-                </label>
-                <select
-                  id="voice-language"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  disabled={isRecording || isRequesting || isProcessing}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
-                >
-                  {LANGUAGE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+              {/* Transcription Mode & Language Codes */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="voice-mode"
+                    className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                  >
+                    Mode
+                  </label>
+                  <select
+                    id="voice-mode"
+                    value={mode}
+                    onChange={(e) =>
+                      updateVoiceDraft({
+                        mode: e.target.value as VoiceTranscriptionMode,
+                      })
+                    }
+                    disabled={isRecording || isRequesting || isProcessing}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
+                  >
+                    {MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="voice-language-codes"
+                    className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
+                  >
+                    Language Codes
+                  </label>
+                  <select
+                    id="voice-language-codes"
+                    value={languageCodes}
+                    onChange={(e) =>
+                      updateVoiceDraft({ languageCodes: e.target.value })
+                    }
+                    disabled={isRecording || isRequesting || isProcessing}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
+                  >
+                    {LANGUAGE_CODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -612,20 +712,23 @@ export function VoiceInputWorkspace() {
                 </Button>
               </div>
 
+              {fallbackNotice && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900"
+                >
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>{fallbackNotice}</span>
+                </div>
+              )}
+
               {/* Error & Compatibility States */}
               {recordingStatus === 'error' && errorMessage && (
                 <div
                   role="alert"
-                  className={cn(
-                    'flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs',
-                    errorCode === 'transcription_pending'
-                      ? 'border-amber-200 bg-amber-50 text-amber-900'
-                      : 'border-rose-200 bg-rose-50 text-rose-800'
-                  )}
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800"
                 >
-                  {errorCode === 'transcription_pending' ? (
-                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  ) : errorCode === 'unsupported_browser' ? (
+                  {errorCode === 'unsupported_browser' ? (
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                   ) : (
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
@@ -638,9 +741,13 @@ export function VoiceInputWorkspace() {
                           ? 'Browser Microphone Unavailable'
                           : errorCode === 'no_microphone'
                             ? 'No Microphone Detected'
-                            : errorCode === 'transcription_pending'
-                              ? 'Backend Transcription Integration Pending'
-                              : 'Recording Error'}
+                            : errorCode === 'file_too_large'
+                              ? 'Audio File Too Large'
+                              : errorCode === 'unsupported_format'
+                                ? 'Unsupported Audio Format'
+                                : errorCode === 'transcription_empty'
+                                  ? 'No Speech Detected'
+                                  : 'Recording / Transcription Error'}
                     </p>
                     <p className="leading-relaxed">{errorMessage}</p>
                   </div>
@@ -656,9 +763,16 @@ export function VoiceInputWorkspace() {
             <CardHeader className="border-b border-slate-100 pb-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <CardTitle className="text-base font-semibold text-[#101B35]">
-                    Editable Requirement Transcript
-                  </CardTitle>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle className="text-base font-semibold text-[#101B35]">
+                      Editable Requirement Transcript
+                    </CardTitle>
+                    {lastModelUsed && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {lastModelUsed}
+                      </Badge>
+                    )}
+                  </div>
                   <CardDescription className="text-xs sm:text-sm">
                     Review the captured transcript, fix any terms or numbers, and submit to Analysis
                     Workspace.
@@ -670,11 +784,16 @@ export function VoiceInputWorkspace() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={isRecording || isAnalyzing}
+                    disabled={isRecording || isProcessing || isAnalyzing}
                     onClick={() => {
-                      setTranscript('');
+                      transcriptRef.current = '';
+                      interimTranscriptRef.current = '';
+                      baseTranscriptRef.current = '';
+                      speechFallbackRef.current = '';
+                      clearVoiceDraftTranscript();
                       setInterimTranscript('');
                       setValidationError(null);
+                      setFallbackNotice(null);
                     }}
                     className="text-slate-500 hover:text-slate-800"
                   >
@@ -697,21 +816,35 @@ export function VoiceInputWorkspace() {
                   id="voice-transcript-editor"
                   rows={12}
                   value={combinedDisplayPreview}
+                  aria-invalid={Boolean(validationError) || isTranscriptOverLimit}
                   onChange={(e) => {
+                    interimTranscriptRef.current = '';
+                    transcriptRef.current = e.target.value;
                     setInterimTranscript('');
-                    setTranscript(e.target.value);
+                    updateVoiceDraft({ transcript: e.target.value });
                     setValidationError(null);
                   }}
-                  disabled={isRecording || isAnalyzing}
-                  placeholder="Your spoken requirements will appear here during recording. You can also type or edit corrections directly at any time..."
-                  className="min-h-[280px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white"
+                  disabled={isRecording || isProcessing || isAnalyzing}
+                  placeholder="Your spoken requirements will appear here after recording. You can also type or edit corrections directly at any time..."
+                  className={cn(
+                    'min-h-[280px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white',
+                    isTranscriptOverLimit && 'border-rose-300 focus-visible:border-rose-500'
+                  )}
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
-                  <span>{transcript.length} characters</span>
-                  <span>
-                    {transcript.trim().length < MIN_REQUEST_LENGTH
-                      ? `Add at least ${MIN_REQUEST_LENGTH - transcript.trim().length} more characters to analyze`
-                      : 'Ready for requirement analysis'}
+                  <span
+                    className={cn(
+                      isTranscriptOverLimit ? 'font-medium text-rose-700' : 'text-slate-600'
+                    )}
+                  >
+                    {transcript.length.toLocaleString()} / {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters
+                  </span>
+                  <span className={cn(isTranscriptOverLimit && 'font-medium text-rose-700')}>
+                    {isTranscriptOverLimit
+                      ? `Exceeds limit by ${(trimmedTranscriptLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                      : trimmedTranscriptLength < MIN_ANALYZE_REQUEST_LENGTH
+                        ? `Add at least ${MIN_ANALYZE_REQUEST_LENGTH - trimmedTranscriptLength} more characters to analyze`
+                        : 'Ready for requirement analysis'}
                   </span>
                 </div>
               </div>
@@ -723,13 +856,16 @@ export function VoiceInputWorkspace() {
                 </div>
               )}
 
-              {validationError && (
+              {(validationError || isTranscriptOverLimit) && (
                 <div
                   role="alert"
                   className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  <span>{validationError}</span>
+                  <span>
+                    {validationError ??
+                      `Transcript exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit. Please shorten it by ${(trimmedTranscriptLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters before analyzing, or click Review in Request Editor to trim it there.`}
+                  </span>
                 </div>
               )}
             </CardContent>
@@ -738,8 +874,14 @@ export function VoiceInputWorkspace() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={!transcript.trim() || isRecording || isAnalyzing}
-                onClick={() => void submitTextToAnalysis(transcript.trim(), { autoAnalyze: false })}
+                disabled={!transcript.trim() || isRecording || isProcessing || isAnalyzing}
+                onClick={() =>
+                  void submitTextToAnalysis(transcript.trim(), {
+                    autoAnalyze: false,
+                    additionalContext:
+                      analysisTemplate?.additionalContext ?? DEFAULT_VOICE_CONTEXT,
+                  })
+                }
               >
                 Review in Request Editor
               </Button>
@@ -747,7 +889,7 @@ export function VoiceInputWorkspace() {
                 type="button"
                 variant="teal"
                 size="lg"
-                disabled={isRecording || isProcessing || isAnalyzing}
+                disabled={isRecording || isProcessing || isAnalyzing || isTranscriptOverLimit}
                 onClick={() => void handleSubmitForAnalysis()}
               >
                 {isAnalyzing ? (

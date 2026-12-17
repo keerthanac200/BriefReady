@@ -8,7 +8,9 @@ import {
   CircleHelp,
   FileSearch,
   FolderKanban,
+  History,
   Loader2,
+  RefreshCw,
   Save,
   Sparkles,
 } from 'lucide-react';
@@ -21,6 +23,7 @@ import { RequirementSectionCard } from '@/components/analysis/RequirementSection
 import { SummaryStatsCards } from '@/components/analysis/SummaryStatsCards';
 import { TechStackRecommendations } from '@/components/analysis/TechStackRecommendations';
 import { VaguenessIndicators } from '@/components/analysis/VaguenessIndicators';
+import { ProjectVersionsModal } from '@/components/history/ProjectVersionsModal';
 import { SaveProjectDialog } from '@/components/history/SaveProjectDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,15 +38,19 @@ export function AnalysisWorkspace() {
     status,
     errorMessage,
     activeSavedProject,
+    activeProjectVersion,
     isSavingProject,
     saveProjectError,
+    saveProjectConflict,
     saveProjectSuccessMessage,
     setActiveWorkspace,
     analyzeRequest,
+    openSavedProject,
     saveChangesToActiveProject,
     clearSaveStatus,
   } = useBriefStore();
   const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [showVersionsModal, setShowVersionsModal] = useState(false);
 
   if (status === 'analyzing') {
     return (
@@ -145,7 +152,7 @@ export function AnalysisWorkspace() {
             {activeSavedProject && (
               <Badge variant="confirmed" className="text-[11px]">
                 <BookmarkCheck className="h-3 w-3" />
-                Saved in History
+                Saved{activeProjectVersion ? ` · v${activeProjectVersion}` : ''}
               </Badge>
             )}
             {analysis.isMockPreview ? (
@@ -164,12 +171,6 @@ export function AnalysisWorkspace() {
             {analysis.brief.projectTitle}
           </h1>
           <p className="text-xs text-slate-500">
-            {activeSavedProject && (
-              <Badge variant="confirmed" className="text-[11px]">
-                <BookmarkCheck className="h-3 w-3" />
-                Saved in History
-              </Badge>
-            )}
             {analysis.isMockPreview ? (
               <>
                 Generated at {analysis.analyzedAt} using structured mock preview data. Connect{' '}
@@ -201,20 +202,31 @@ export function AnalysisWorkspace() {
             Edit Request
           </Button>
           {activeSavedProject ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isSavingProject}
-              onClick={() => void saveChangesToActiveProject()}
-            >
-              {isSavingProject ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5 text-teal-600" />
-              )}
-              {isSavingProject ? 'Saving...' : 'Save Changes'}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowVersionsModal(true)}
+              >
+                <History className="h-3.5 w-3.5 text-teal-600" />
+                Versions
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isSavingProject}
+                onClick={() => void saveChangesToActiveProject()}
+              >
+                {isSavingProject ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 text-teal-600" />
+                )}
+                {isSavingProject ? 'Saving...' : 'Save Changes'}
+              </Button>
+            </>
           ) : (
             <Button
               type="button"
@@ -261,15 +273,28 @@ export function AnalysisWorkspace() {
         </div>
       )}
 
-      {saveProjectError && (
+      {!showSaveDialog && !showVersionsModal && saveProjectError && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
         >
           <span>{saveProjectError}</span>
-          <Button type="button" variant="outline" size="sm" onClick={clearSaveStatus}>
-            Dismiss
-          </Button>
+          <div className="flex items-center gap-2">
+            {saveProjectConflict && activeSavedProject && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void openSavedProject(activeSavedProject.id, 'analysis')}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reload Latest
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={clearSaveStatus}>
+              Dismiss
+            </Button>
+          </div>
         </div>
       )}
 
@@ -350,6 +375,14 @@ export function AnalysisWorkspace() {
       <SaveProjectDialog
         open={showSaveDialog}
         onClose={() => setShowSaveDialog(false)}
+      />
+
+      <ProjectVersionsModal
+        open={showVersionsModal}
+        projectId={activeSavedProject?.id ?? null}
+        projectName={activeSavedProject?.name ?? analysis.brief.projectTitle}
+        currentVersion={activeProjectVersion}
+        onClose={() => setShowVersionsModal(false)}
       />
     </section>
   );

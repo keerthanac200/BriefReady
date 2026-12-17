@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  CircleHelp,
   Eraser,
   Filter,
-  Info,
+  GitCompareArrows,
   ListChecks,
   Loader2,
   MessageSquareOff,
@@ -33,36 +35,28 @@ import { Textarea } from '@/components/ui/textarea';
 import { SAMPLE_CONVERSATIONS } from '@/data/sampleConversations';
 import { cn } from '@/lib/utils';
 import {
-  ChatCleanerPendingError,
+  MAX_ANALYZE_REQUEST_LENGTH,
+  MIN_ANALYZE_REQUEST_LENGTH,
+} from '@/services/analysisService';
+import {
   cleanClientConversation,
+  MAX_CHAT_CONVERSATION_LENGTH,
+  MIN_CHAT_CONVERSATION_LENGTH,
 } from '@/services/chatCleanerService';
 import { useBriefStore } from '@/store/useBriefStore';
 import type {
-  ChatSourceFormat,
+  ChatSourceType,
   CleanedChatItem,
   CleanedChatResult,
   CleanedSectionKey,
 } from '@/types/chatCleaner';
 
-const EMPTY_CLEANED_RESULT: CleanedChatResult = {
-  requirements: [],
-  deliverables: [],
-  deadlines: [],
-  clientExpectations: [],
-  constraints: [],
-  irrelevantMessages: [],
-  meta: {
-    processedAt: '',
-    sourceFormat: 'whatsapp',
-    isBackendConnected: false,
-  },
-};
-
-const SOURCE_FORMAT_OPTIONS: Array<{ value: ChatSourceFormat; label: string }> = [
+const SOURCE_TYPE_OPTIONS: Array<{ value: ChatSourceType; label: string }> = [
   { value: 'whatsapp', label: 'WhatsApp Chat' },
   { value: 'email', label: 'Email Thread' },
-  { value: 'chat_thread', label: 'Slack / Chat History' },
-  { value: 'notes', label: 'Unstructured Discussion' },
+  { value: 'slack', label: 'Slack Conversation' },
+  { value: 'chat', label: 'General Chat History' },
+  { value: 'other', label: 'Other Unstructured Notes' },
 ];
 
 const SECTION_CONFIG: Array<{
@@ -75,7 +69,7 @@ const SECTION_CONFIG: Array<{
   badgeVariant: 'confirmed' | 'teal' | 'unclear' | 'navy' | 'missing' | 'secondary';
 }> = [
   {
-    key: 'requirements',
+    key: 'projectRequirements',
     title: 'Actual Project Requirements',
     description: 'Core functional and technical needs extracted from the conversation.',
     emptyText: 'No extracted project requirements yet.',
@@ -120,6 +114,33 @@ const SECTION_CONFIG: Array<{
     badgeVariant: 'missing',
   },
   {
+    key: 'missingInformation',
+    title: 'Missing Information',
+    description: 'Important project details absent or left undecided in the thread.',
+    emptyText: 'No missing information flagged yet.',
+    icon: CircleHelp,
+    accentClass: 'bg-rose-50 text-rose-700 border-rose-200/80',
+    badgeVariant: 'missing',
+  },
+  {
+    key: 'clarificationQuestions',
+    title: 'Clarification Questions',
+    description: 'Suggested follow-up questions to resolve open decisions with the client.',
+    emptyText: 'No clarification questions generated yet.',
+    icon: AlertTriangle,
+    accentClass: 'bg-amber-50 text-amber-700 border-amber-200/80',
+    badgeVariant: 'unclear',
+  },
+  {
+    key: 'contradictions',
+    title: 'Contradictions',
+    description: 'Conflicting statements detected across messages in the conversation.',
+    emptyText: 'No contradictions detected yet.',
+    icon: GitCompareArrows,
+    accentClass: 'bg-amber-50 text-amber-700 border-amber-200/80',
+    badgeVariant: 'unclear',
+  },
+  {
     key: 'irrelevantMessages',
     title: 'Irrelevant or Unrelated Messages',
     description: 'Small talk, greetings, and off-topic chatter filtered out before brief analysis.',
@@ -130,9 +151,9 @@ const SECTION_CONFIG: Array<{
   },
 ];
 
-function compileCleanedPrompt(result: CleanedChatResult): string {
+function compileFallbackPrompt(result: CleanedChatResult): string {
   const sections: Array<{ heading: string; items: CleanedChatItem[] }> = [
-    { heading: 'Project Requirements', items: result.requirements },
+    { heading: 'Project Requirements', items: result.projectRequirements },
     { heading: 'Deliverables', items: result.deliverables },
     { heading: 'Deadlines & Milestones', items: result.deadlines },
     { heading: 'Client Expectations', items: result.clientExpectations },
@@ -149,15 +170,29 @@ function compileCleanedPrompt(result: CleanedChatResult): string {
 }
 
 export function ChatCleanerWorkspace() {
-  const { submitTextToAnalysis, status: analysisStatus } = useBriefStore();
+  const {
+    submitTextToAnalysis,
+    status: analysisStatus,
+    chatCleanerDraft,
+    updateChatCleanerDraft,
+    resetChatCleanerInput,
+  } = useBriefStore();
 
-  const [rawConversation, setRawConversation] = useState('');
-  const [sourceFormat, setSourceFormat] = useState<ChatSourceFormat>('whatsapp');
-  const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
+  const {
+    rawConversation,
+    sourceType,
+    projectTitle,
+    clientName,
+    projectType,
+    selectedSampleId,
+    cleanedResult,
+    hasCleanedData,
+    isBriefInputEdited,
+  } = chatCleanerDraft;
+
   const [isCleaning, setIsCleaning] = useState(false);
   const [cleanError, setCleanError] = useState<string | null>(null);
-  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
-  const [cleanedResult, setCleanedResult] = useState<CleanedChatResult>(EMPTY_CLEANED_RESULT);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const [editingItem, setEditingItem] = useState<{
     section: CleanedSectionKey;
@@ -167,13 +202,24 @@ export function ChatCleanerWorkspace() {
   const [addingSection, setAddingSection] = useState<CleanedSectionKey | null>(null);
   const [newItemText, setNewItemText] = useState('');
 
-  const compiledSignalText = useMemo(
-    () => compileCleanedPrompt(cleanedResult),
+  const compiledFallback = useMemo(
+    () => compileFallbackPrompt(cleanedResult),
     [cleanedResult]
   );
 
+  const finalBriefInput = isBriefInputEdited
+    ? cleanedResult.cleanedBriefInput
+    : cleanedResult.cleanedBriefInput.trim() || compiledFallback;
+
+  const trimmedConversationLength = rawConversation.trim().length;
+  const isConversationOverLimit =
+    trimmedConversationLength > MAX_CHAT_CONVERSATION_LENGTH;
+  const trimmedBriefInputLength = finalBriefInput.trim().length;
+  const isBriefInputOverLimit =
+    trimmedBriefInputLength > MAX_ANALYZE_REQUEST_LENGTH;
+
   const totalActionableCount =
-    cleanedResult.requirements.length +
+    cleanedResult.projectRequirements.length +
     cleanedResult.deliverables.length +
     cleanedResult.deadlines.length +
     cleanedResult.clientExpectations.length +
@@ -184,26 +230,34 @@ export function ChatCleanerWorkspace() {
   function handleSelectSample(sampleId: string) {
     const sample = SAMPLE_CONVERSATIONS.find((item) => item.id === sampleId);
     if (!sample) return;
-    setRawConversation(sample.text);
-    setSourceFormat(sample.sourceFormat);
-    setSelectedSampleId(sample.id);
+    updateChatCleanerDraft({
+      rawConversation: sample.text,
+      sourceType: sample.sourceType,
+      selectedSampleId: sample.id,
+    });
     setCleanError(null);
-    setPendingNotice(null);
   }
 
   function handleClearText() {
-    setRawConversation('');
-    setSelectedSampleId(null);
+    resetChatCleanerInput();
     setCleanError(null);
-    setPendingNotice(null);
   }
 
   async function handleCleanConversation() {
     setCleanError(null);
-    setPendingNotice(null);
+    setSendError(null);
 
-    if (!rawConversation.trim()) {
-      setCleanError('Please paste a client conversation or load a sample conversation first.');
+    if (trimmedConversationLength < MIN_CHAT_CONVERSATION_LENGTH) {
+      setCleanError(
+        `Please paste at least ${MIN_CHAT_CONVERSATION_LENGTH} characters of client conversation before running the cleaner.`
+      );
+      return;
+    }
+
+    if (isConversationOverLimit) {
+      setCleanError(
+        `Conversation exceeds the ${MAX_CHAT_CONVERSATION_LENGTH.toLocaleString()}-character limit (${trimmedConversationLength.toLocaleString()} characters). Please trim older messages before cleaning.`
+      );
       return;
     }
 
@@ -211,22 +265,37 @@ export function ChatCleanerWorkspace() {
     try {
       const result = await cleanClientConversation({
         rawConversation,
-        sourceFormat,
+        sourceType,
+        projectTitle: projectTitle.trim() || undefined,
+        clientName: clientName.trim() || undefined,
+        projectType: projectType.trim() || undefined,
       });
-      setCleanedResult(result);
+      updateChatCleanerDraft({
+        cleanedResult: result,
+        hasCleanedData: true,
+        isBriefInputEdited: false,
+      });
     } catch (error) {
-      if (error instanceof ChatCleanerPendingError) {
-        setPendingNotice(error.message);
-      } else {
-        setCleanError(
-          error instanceof Error
-            ? error.message
-            : 'Unable to process conversation right now.'
-        );
-      }
+      setCleanError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to process conversation right now.'
+      );
     } finally {
       setIsCleaning(false);
     }
+  }
+
+  function syncBriefInputFromItems(
+    nextResult: CleanedChatResult,
+    edited: boolean
+  ): CleanedChatResult {
+    if (edited) return nextResult;
+    const compiled = compileFallbackPrompt(nextResult);
+    return {
+      ...nextResult,
+      cleanedBriefInput: compiled || nextResult.cleanedBriefInput,
+    };
   }
 
   function handleSaveEdit() {
@@ -234,20 +303,32 @@ export function ChatCleanerWorkspace() {
     const trimmed = editingItem.value.trim();
     if (!trimmed) return;
 
-    setCleanedResult((prev) => ({
-      ...prev,
-      [editingItem.section]: prev[editingItem.section].map((item) =>
-        item.id === editingItem.id ? { ...item, text: trimmed } : item
-      ),
-    }));
+    updateChatCleanerDraft((prev) => {
+      const updated: CleanedChatResult = {
+        ...prev.cleanedResult,
+        [editingItem.section]: prev.cleanedResult[editingItem.section].map((item) =>
+          item.id === editingItem.id ? { ...item, text: trimmed } : item
+        ),
+      };
+      return {
+        ...prev,
+        cleanedResult: syncBriefInputFromItems(updated, prev.isBriefInputEdited),
+      };
+    });
     setEditingItem(null);
   }
 
   function handleRemoveItem(section: CleanedSectionKey, id: string) {
-    setCleanedResult((prev) => ({
-      ...prev,
-      [section]: prev[section].filter((item) => item.id !== id),
-    }));
+    updateChatCleanerDraft((prev) => {
+      const updated: CleanedChatResult = {
+        ...prev.cleanedResult,
+        [section]: prev.cleanedResult[section].filter((item) => item.id !== id),
+      };
+      return {
+        ...prev,
+        cleanedResult: syncBriefInputFromItems(updated, prev.isBriefInputEdited),
+      };
+    });
   }
 
   function handleAddManualItem(section: CleanedSectionKey) {
@@ -259,17 +340,45 @@ export function ChatCleanerWorkspace() {
       text: trimmed,
     };
 
-    setCleanedResult((prev) => ({
-      ...prev,
-      [section]: [...prev[section], item],
-    }));
+    updateChatCleanerDraft((prev) => {
+      const updated: CleanedChatResult = {
+        ...prev.cleanedResult,
+        [section]: [...prev.cleanedResult[section], item],
+      };
+      return {
+        ...prev,
+        cleanedResult: syncBriefInputFromItems(updated, prev.isBriefInputEdited),
+      };
+    });
     setNewItemText('');
     setAddingSection(null);
   }
 
   async function handleSendToAnalysis(autoAnalyze: boolean) {
-    if (!compiledSignalText.trim()) return;
-    await submitTextToAnalysis(compiledSignalText, { autoAnalyze });
+    const trimmedBrief = finalBriefInput.trim();
+    if (!trimmedBrief) return;
+    setSendError(null);
+
+    if (autoAnalyze && trimmedBrief.length < MIN_ANALYZE_REQUEST_LENGTH) {
+      setSendError(
+        `Cleaned brief must be at least ${MIN_ANALYZE_REQUEST_LENGTH} characters before running analysis.`
+      );
+      return;
+    }
+
+    if (trimmedBrief.length > MAX_ANALYZE_REQUEST_LENGTH) {
+      setSendError(
+        `Cleaned brief exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character analysis limit (${trimmedBrief.length.toLocaleString()} characters). Please shorten it before sending to Analysis.`
+      );
+      return;
+    }
+
+    await submitTextToAnalysis(trimmedBrief, {
+      autoAnalyze,
+      projectTitle: projectTitle.trim() || undefined,
+      clientName: clientName.trim() || undefined,
+      projectType: projectType.trim() || undefined,
+    });
   }
 
   return (
@@ -306,7 +415,7 @@ export function ChatCleanerWorkspace() {
                       Paste Client Conversation
                     </CardTitle>
                     <CardDescription className="text-xs">
-                      Supports WhatsApp logs, email chains, or raw chat transcripts.
+                      Supports WhatsApp logs, emails, Slack threads, or chat exports.
                     </CardDescription>
                   </div>
                 </div>
@@ -330,24 +439,88 @@ export function ChatCleanerWorkspace() {
             <CardContent className="space-y-4 pt-5">
               <div>
                 <label
-                  htmlFor="chat-source-format"
+                  htmlFor="chat-source-type"
                   className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600"
                 >
-                  Conversation Format
+                  Conversation Source
                 </label>
                 <select
-                  id="chat-source-format"
-                  value={sourceFormat}
-                  onChange={(e) => setSourceFormat(e.target.value as ChatSourceFormat)}
+                  id="chat-source-type"
+                  value={sourceType}
+                  onChange={(e) =>
+                    updateChatCleanerDraft({
+                      sourceType: e.target.value as ChatSourceType,
+                    })
+                  }
                   disabled={isCleaning}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
                 >
-                  {SOURCE_FORMAT_OPTIONS.map((opt) => (
+                  {SOURCE_TYPE_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="cleaner-project-title"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
+                  >
+                    Project Hint (Optional)
+                  </label>
+                  <input
+                    id="cleaner-project-title"
+                    type="text"
+                    value={projectTitle}
+                    onChange={(e) =>
+                      updateChatCleanerDraft({ projectTitle: e.target.value })
+                    }
+                    disabled={isCleaning}
+                    placeholder="e.g., Clinic Portal"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="cleaner-client-name"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
+                  >
+                    Client (Optional)
+                  </label>
+                  <input
+                    id="cleaner-client-name"
+                    type="text"
+                    value={clientName}
+                    onChange={(e) =>
+                      updateChatCleanerDraft({ clientName: e.target.value })
+                    }
+                    disabled={isCleaning}
+                    placeholder="e.g., Dr. Mehta"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="cleaner-project-type"
+                    className="mb-1 block text-[11px] font-medium text-slate-600"
+                  >
+                    Type (Optional)
+                  </label>
+                  <input
+                    id="cleaner-project-type"
+                    type="text"
+                    value={projectType}
+                    onChange={(e) =>
+                      updateChatCleanerDraft({ projectType: e.target.value })
+                    }
+                    disabled={isCleaning}
+                    placeholder="e.g., Web App"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div>
@@ -359,64 +532,66 @@ export function ChatCleanerWorkspace() {
                 </label>
                 <Textarea
                   id="messy-chat-input"
-                  rows={11}
+                  rows={10}
                   value={rawConversation}
                   onChange={(e) => {
-                    setRawConversation(e.target.value);
-                    setSelectedSampleId(null);
+                    updateChatCleanerDraft({
+                      rawConversation: e.target.value,
+                      selectedSampleId: null,
+                    });
                     setCleanError(null);
                   }}
                   disabled={isCleaning}
+                  aria-invalid={Boolean(cleanError) || isConversationOverLimit}
                   placeholder="Paste the full WhatsApp thread, email chain, or chat messages here..."
-                  className="min-h-[260px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white"
+                  className={cn(
+                    'min-h-[240px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white',
+                    isConversationOverLimit && 'border-rose-300 focus-visible:border-rose-500'
+                  )}
                 />
-                <div className="mt-2 flex items-center justify-between text-xs text-slate-500 tabular-nums">
-                  <span>{rawConversation.length} characters</span>
-                  <span>
-                    {rawConversation.trim()
-                      ? `${rawConversation.trim().split(/\r?\n/).length} lines`
-                      : 'Waiting for input'}
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
+                  <span
+                    className={cn(
+                      isConversationOverLimit ? 'font-medium text-rose-700' : 'text-slate-600'
+                    )}
+                  >
+                    {rawConversation.length.toLocaleString()} / {MAX_CHAT_CONVERSATION_LENGTH.toLocaleString()} characters
+                  </span>
+                  <span className={cn(isConversationOverLimit && 'font-medium text-rose-700')}>
+                    {isConversationOverLimit
+                      ? `Exceeds limit by ${(trimmedConversationLength - MAX_CHAT_CONVERSATION_LENGTH).toLocaleString()} characters`
+                      : rawConversation.trim()
+                        ? `${rawConversation.trim().split(/\r?\n/).length} lines`
+                        : 'Waiting for input'}
                   </span>
                 </div>
               </div>
 
-              {cleanError && (
+              {(cleanError || isConversationOverLimit) && (
                 <div
                   role="alert"
                   className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  <span>{cleanError}</span>
-                </div>
-              )}
-
-              {pendingNotice && (
-                <div
-                  role="status"
-                  className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900"
-                >
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <div className="space-y-1">
-                    <p className="font-semibold">Backend / AI Integration Pending</p>
-                    <p className="leading-relaxed text-amber-800">{pendingNotice}</p>
-                    <p className="text-[11px] text-amber-700">
-                      You can also test the structured editor on the right by adding items manually
-                      and sending them to the Analysis Workspace.
-                    </p>
-                  </div>
+                  <span>
+                    {cleanError ??
+                      `Conversation exceeds the ${MAX_CHAT_CONVERSATION_LENGTH.toLocaleString()}-character limit. Please trim ${(trimmedConversationLength - MAX_CHAT_CONVERSATION_LENGTH).toLocaleString()} characters before cleaning.`}
+                  </span>
                 </div>
               )}
             </CardContent>
 
             <CardFooter className="flex flex-col gap-2.5 border-t border-slate-100 bg-slate-50/70 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
               <span className="text-xs text-slate-500">
-                Requires backend AI cleaner endpoint
+                {cleanedResult.modelMetadata?.model
+                  ? `Model: ${cleanedResult.modelMetadata.model}`
+                  : 'Powered by /api/chat/clean · Max 50,000 chars'}
               </span>
               <Button
                 type="button"
                 variant="teal"
                 size="lg"
-                disabled={isCleaning}
+                disabled={isCleaning || isConversationOverLimit}
                 onClick={() => void handleCleanConversation()}
                 className="w-full sm:w-auto"
               >
@@ -477,7 +652,7 @@ export function ChatCleanerWorkspace() {
           </Card>
         </div>
 
-        {/* Right: Structured 6-Section Results Workspace */}
+        {/* Right: Structured Results Workspace */}
         <div className="space-y-5 lg:col-span-7">
           <Card className="border-slate-200/90 bg-white shadow-sm">
             <CardHeader className="border-b border-slate-100 pb-4">
@@ -492,7 +667,8 @@ export function ChatCleanerWorkspace() {
                         Structured Extraction Results
                       </CardTitle>
                       <Badge variant="outline" className="text-[11px] tabular-nums">
-                        {totalActionableCount} Actionable {totalActionableCount === 1 ? 'Item' : 'Items'}
+                        {totalActionableCount} Actionable{' '}
+                        {totalActionableCount === 1 ? 'Item' : 'Items'}
                       </Badge>
                     </div>
                     <CardDescription className="text-xs">
@@ -506,16 +682,16 @@ export function ChatCleanerWorkspace() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!compiledSignalText || isAnalyzing}
+                    disabled={!finalBriefInput.trim() || isAnalyzing || isBriefInputOverLimit}
                     onClick={() => void handleSendToAnalysis(false)}
                   >
-                    Open in Request
+                    Send to Request
                   </Button>
                   <Button
                     type="button"
                     variant="teal"
                     size="sm"
-                    disabled={!compiledSignalText || isAnalyzing}
+                    disabled={!finalBriefInput.trim() || isAnalyzing || isBriefInputOverLimit}
                     onClick={() => void handleSendToAnalysis(true)}
                   >
                     {isAnalyzing ? (
@@ -525,7 +701,7 @@ export function ChatCleanerWorkspace() {
                       </>
                     ) : (
                       <>
-                        Send to Analysis Workspace
+                        Send to Analysis
                         <ArrowRight className="h-3.5 w-3.5" />
                       </>
                     )}
@@ -537,7 +713,7 @@ export function ChatCleanerWorkspace() {
             <CardContent className="space-y-4 pt-5">
               {isCleaning ? (
                 <div className="space-y-3">
-                  {[1, 2, 3].map((row) => (
+                  {[1, 2, 3, 4].map((row) => (
                     <div
                       key={row}
                       className="h-24 animate-pulse rounded-xl border border-slate-200 bg-slate-50"
@@ -545,186 +721,274 @@ export function ChatCleanerWorkspace() {
                   ))}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-4">
-                  {SECTION_CONFIG.map((section) => {
-                    const Icon = section.icon;
-                    const items = cleanedResult[section.key];
-                    const isAddingHere = addingSection === section.key;
-
-                    return (
-                      <div
-                        key={section.key}
-                        className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-4"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="flex items-start gap-2.5">
-                            <div
-                              className={cn(
-                                'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
-                                section.accentClass
-                              )}
-                            >
-                              <Icon className="h-4 w-4" />
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <h2 className="font-display text-sm font-semibold text-[#101B35]">
-                                  {section.title}
-                                </h2>
-                                <Badge variant={section.badgeVariant} className="tabular-nums text-[11px]">
-                                  {items.length}
-                                </Badge>
-                              </div>
-                              <p className="text-xs text-slate-500">{section.description}</p>
-                            </div>
-                          </div>
-
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setAddingSection(isAddingHere ? null : section.key);
-                              setNewItemText('');
-                            }}
-                            className="h-7 px-2 text-xs text-teal-700 hover:bg-teal-50 hover:text-teal-800"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add
-                          </Button>
-                        </div>
-
-                        {isAddingHere && (
-                          <div className="mt-3 flex flex-col gap-2 rounded-lg border border-teal-200 bg-white p-2.5 sm:flex-row">
-                            <input
-                              type="text"
-                              value={newItemText}
-                              onChange={(e) => setNewItemText(e.target.value)}
-                              placeholder={`Add item to ${section.title.toLowerCase()}...`}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleAddManualItem(section.key);
-                                }
-                              }}
-                              className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
-                            />
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                type="button"
-                                variant="teal"
-                                size="sm"
-                                disabled={!newItemText.trim()}
-                                onClick={() => handleAddManualItem(section.key)}
-                              >
-                                Save
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setAddingSection(null);
-                                  setNewItemText('');
-                                }}
-                              >
-                                Cancel
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-
-                        {items.length === 0 ? (
-                          <p className="mt-3 rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-2.5 text-xs text-slate-400">
-                            {section.emptyText}
-                          </p>
-                        ) : (
-                          <ul className="mt-3 space-y-2">
-                            {items.map((item) => {
-                              const isEditing =
-                                editingItem?.section === section.key &&
-                                editingItem.id === item.id;
-
-                              return (
-                                <li
-                                  key={item.id}
-                                  className="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5"
-                                >
-                                  {isEditing ? (
-                                    <div className="space-y-2">
-                                      <textarea
-                                        rows={2}
-                                        value={editingItem.value}
-                                        onChange={(e) =>
-                                          setEditingItem({
-                                            ...editingItem,
-                                            value: e.target.value,
-                                          })
-                                        }
-                                        className="w-full rounded-lg border border-teal-400 px-2.5 py-1.5 text-xs text-[#101B35] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                                      />
-                                      <div className="flex justify-end gap-1.5">
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="sm"
-                                          onClick={() => setEditingItem(null)}
-                                        >
-                                          Cancel
-                                        </Button>
-                                        <Button
-                                          type="button"
-                                          variant="teal"
-                                          size="sm"
-                                          disabled={!editingItem.value.trim()}
-                                          onClick={handleSaveEdit}
-                                        >
-                                          Save
-                                        </Button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-start justify-between gap-2">
-                                      <p className="text-xs leading-relaxed text-slate-700 sm:text-sm">
-                                        {item.text}
-                                      </p>
-                                      <div className="flex shrink-0 items-center gap-1">
-                                        <button
-                                          type="button"
-                                          aria-label="Edit extracted item"
-                                          onClick={() =>
-                                            setEditingItem({
-                                              section: section.key,
-                                              id: item.id,
-                                              value: item.text,
-                                            })
-                                          }
-                                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-[#101B35] cursor-pointer"
-                                        >
-                                          <Pencil className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          aria-label="Remove extracted item"
-                                          onClick={() =>
-                                            handleRemoveItem(section.key, item.id)
-                                          }
-                                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-                                </li>
-                              );
-                            })}
-                          </ul>
+                <>
+                  {(hasCleanedData || finalBriefInput) && (
+                    <div className="rounded-xl border border-teal-200/80 bg-teal-50/40 p-4">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="cleaned-brief-input-preview"
+                          className="text-xs font-semibold uppercase tracking-wide text-teal-800"
+                        >
+                          Cleaned Brief Input (Ready for Analysis)
+                        </label>
+                        {isBriefInputEdited && (
+                          <Badge variant="unclear" className="text-[10px]">
+                            Edited
+                          </Badge>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
+                      <Textarea
+                        id="cleaned-brief-input-preview"
+                        rows={4}
+                        value={finalBriefInput}
+                        aria-invalid={isBriefInputOverLimit}
+                        onChange={(e) => {
+                          setSendError(null);
+                          updateChatCleanerDraft((prev) => ({
+                            ...prev,
+                            isBriefInputEdited: true,
+                            cleanedResult: {
+                              ...prev.cleanedResult,
+                              cleanedBriefInput: e.target.value,
+                            },
+                          }));
+                        }}
+                        className={cn(
+                          'min-h-[100px] resize-y bg-white text-xs leading-relaxed sm:text-sm',
+                          isBriefInputOverLimit && 'border-rose-300 focus-visible:border-rose-500'
+                        )}
+                      />
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+                        <span
+                          className={cn(
+                            isBriefInputOverLimit ? 'font-medium text-rose-700' : 'text-teal-800/80'
+                          )}
+                        >
+                          {finalBriefInput.length.toLocaleString()} / {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters
+                        </span>
+                        <span className={cn(isBriefInputOverLimit ? 'font-medium text-rose-700' : 'text-slate-500')}>
+                          {isBriefInputOverLimit
+                            ? `Exceeds analysis limit by ${(trimmedBriefInputLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                            : 'Analysis limit: 15,000 chars'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(sendError || isBriefInputOverLimit) && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      <span>
+                        {sendError ??
+                          `Cleaned brief exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit for /api/briefs/analyze. Please trim ${(trimmedBriefInputLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters before analyzing.`}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-4">
+                    {SECTION_CONFIG.map((section) => {
+                      const Icon = section.icon;
+                      const items = cleanedResult[section.key];
+                      const isAddingHere = addingSection === section.key;
+
+                      return (
+                        <div
+                          key={section.key}
+                          className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5">
+                              <div
+                                className={cn(
+                                  'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                                  section.accentClass
+                                )}
+                              >
+                                <Icon className="h-4 w-4" />
+                              </div>
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <h2 className="font-display text-sm font-semibold text-[#101B35]">
+                                    {section.title}
+                                  </h2>
+                                  <Badge
+                                    variant={section.badgeVariant}
+                                    className="tabular-nums text-[11px]"
+                                  >
+                                    {items.length}
+                                  </Badge>
+                                </div>
+                                <p className="text-xs text-slate-500">{section.description}</p>
+                              </div>
+                            </div>
+
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setAddingSection(isAddingHere ? null : section.key);
+                                setNewItemText('');
+                              }}
+                              className="h-7 px-2 text-xs text-teal-700 hover:bg-teal-50 hover:text-teal-800"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Add
+                            </Button>
+                          </div>
+
+                          {isAddingHere && (
+                            <div className="mt-3 flex flex-col gap-2 rounded-lg border border-teal-200 bg-white p-2.5 sm:flex-row">
+                              <input
+                                type="text"
+                                value={newItemText}
+                                onChange={(e) => setNewItemText(e.target.value)}
+                                placeholder={`Add item to ${section.title.toLowerCase()}...`}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddManualItem(section.key);
+                                  }
+                                }}
+                                className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="teal"
+                                  size="sm"
+                                  disabled={!newItemText.trim()}
+                                  onClick={() => handleAddManualItem(section.key)}
+                                >
+                                  Save
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setAddingSection(null);
+                                    setNewItemText('');
+                                  }}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+
+                          {items.length === 0 ? (
+                            <p className="mt-3 rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-2.5 text-xs text-slate-400">
+                              {section.emptyText}
+                            </p>
+                          ) : (
+                            <ul className="mt-3 space-y-2">
+                              {items.map((item) => {
+                                const isEditing =
+                                  editingItem?.section === section.key &&
+                                  editingItem.id === item.id;
+
+                                return (
+                                  <li
+                                    key={item.id}
+                                    className="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5"
+                                  >
+                                    {isEditing ? (
+                                      <div className="space-y-2">
+                                        <textarea
+                                          rows={2}
+                                          value={editingItem.value}
+                                          onChange={(e) =>
+                                            setEditingItem({
+                                              ...editingItem,
+                                              value: e.target.value,
+                                            })
+                                          }
+                                          className="w-full rounded-lg border border-teal-400 px-2.5 py-1.5 text-xs text-[#101B35] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                                        />
+                                        <div className="flex justify-end gap-1.5">
+                                          <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            onClick={() => setEditingItem(null)}
+                                          >
+                                            Cancel
+                                          </Button>
+                                          <Button
+                                            type="button"
+                                            variant="teal"
+                                            size="sm"
+                                            disabled={!editingItem.value.trim()}
+                                            onClick={handleSaveEdit}
+                                          >
+                                            Save
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <p className="text-xs leading-relaxed text-slate-700 sm:text-sm">
+                                              {item.text}
+                                            </p>
+                                            {item.badge && (
+                                              <Badge variant="outline" className="text-[10px] capitalize">
+                                                {item.badge}
+                                              </Badge>
+                                            )}
+                                          </div>
+                                          {item.meta && (
+                                            <p className="text-[11px] text-slate-500">{item.meta}</p>
+                                          )}
+                                          {item.quote && (
+                                            <p className="text-[11px] italic text-slate-500">
+                                              &ldquo;{item.quote}&rdquo;
+                                            </p>
+                                          )}
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-1">
+                                          <button
+                                            type="button"
+                                            aria-label="Edit extracted item"
+                                            onClick={() =>
+                                              setEditingItem({
+                                                section: section.key,
+                                                id: item.id,
+                                                value: item.text,
+                                              })
+                                            }
+                                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-[#101B35] cursor-pointer"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Remove extracted item"
+                                            onClick={() =>
+                                              handleRemoveItem(section.key, item.id)
+                                            }
+                                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
               )}
             </CardContent>
           </Card>

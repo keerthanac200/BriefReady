@@ -9,28 +9,43 @@ export type VoiceErrorCode =
   | 'permission_denied'
   | 'unsupported_browser'
   | 'no_microphone'
-  | 'recording_error'
-  | 'transcription_pending';
+  | 'file_too_large'
+  | 'unsupported_format'
+  | 'transcription_empty'
+  | 'recording_error';
 
-export type VoiceCaptureMode = 'browser_speech' | 'audio_recording' | 'unsupported';
+export type VoiceTranscriptionMode = 'smart' | 'verbatim';
 
 export interface VoiceTranscriptionPayload {
   audioBlob: Blob;
   mimeType: string;
-  durationSeconds: number;
-  language?: string;
+  mode: VoiceTranscriptionMode;
+  languageCodes: string;
+  durationSeconds?: number;
+  sourceText?: string;
+}
+
+export interface VoiceAnalysisPayloadTemplate {
+  rawRequest: string;
+  additionalContext?: string;
 }
 
 export interface VoiceTranscriptionResponse {
   transcript: string;
-  confidence?: number;
-  provider: string;
-  processedAt: string;
+  mode: VoiceTranscriptionMode;
+  mimeType: string;
+  sizeBytes: number;
+  durationSeconds?: number;
+  analysisPayloadTemplate: VoiceAnalysisPayloadTemplate;
+  modelMetadata?: {
+    provider: string;
+    model?: string;
+    processedAt: string;
+  };
 }
 
 /**
- * Minimal browser Web Speech API type declarations for strict TypeScript builds
- * without relying on non-standard lib.dom extensions.
+ * Minimal browser Web Speech API type declarations for strict TypeScript builds.
  */
 export interface SpeechRecognitionAlternativeLike {
   transcript: string;

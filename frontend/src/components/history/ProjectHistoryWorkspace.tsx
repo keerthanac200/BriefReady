@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Archive,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   FolderKanban,
   FolderOpen,
   Loader2,
@@ -30,7 +32,9 @@ import {
 import { cn } from '@/lib/utils';
 import { useBriefStore } from '@/store/useBriefStore';
 import type {
+  ProjectSortBy,
   ProjectSortOption,
+  ProjectSortOrder,
   ProjectStatus,
   SavedProjectSummary,
 } from '@/types/history';
@@ -61,9 +65,21 @@ function formatLastUpdated(isoString: string): string {
   });
 }
 
+function mapSortOption(option: ProjectSortOption): {
+  sortBy: ProjectSortBy;
+  sortOrder: ProjectSortOrder;
+} {
+  if (option === 'title_asc') return { sortBy: 'name', sortOrder: 'asc' };
+  if (option === 'created_desc') return { sortBy: 'created_at', sortOrder: 'desc' };
+  if (option === 'updated_asc') return { sortBy: 'updated_at', sortOrder: 'asc' };
+  return { sortBy: 'updated_at', sortOrder: 'desc' };
+}
+
 export function ProjectHistoryWorkspace() {
   const {
     savedProjects,
+    knownProjectTypes,
+    historyMeta,
     historyLoading,
     historyError,
     historyNeedsAuth,
@@ -79,6 +95,7 @@ export function ProjectHistoryWorkspace() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<ProjectSortOption>('updated_desc');
+  const [page, setPage] = useState(1);
 
   const [editingProject, setEditingProject] = useState<SavedProjectSummary | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingDestructiveAction | null>(
@@ -88,51 +105,33 @@ export function ProjectHistoryWorkspace() {
   const [showAuthDialog, setShowAuthDialog] = useState(false);
 
   useEffect(() => {
-    void loadSavedProjects();
-  }, [loadSavedProjects]);
+    const timer = window.setTimeout(() => {
+      const sort = mapSortOption(sortBy);
+      void loadSavedProjects({
+        page,
+        limit: 12,
+        search: searchQuery.trim() || undefined,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        projectType: typeFilter === 'all' ? undefined : typeFilter,
+        sortBy: sort.sortBy,
+        sortOrder: sort.sortOrder,
+      });
+    }, 200);
 
-  const availableTypes = useMemo(() => {
-    const types = new Set<string>();
-    savedProjects.forEach((project) => {
-      if (project.projectType?.trim()) {
-        types.add(project.projectType.trim());
-      }
-    });
-    return Array.from(types).sort((a, b) => a.localeCompare(b));
-  }, [savedProjects]);
+    return () => window.clearTimeout(timer);
+  }, [page, searchQuery, statusFilter, typeFilter, sortBy, loadSavedProjects]);
 
-  const filteredProjects = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+  const availableTypes = Array.from(
+    new Set([
+      ...knownProjectTypes,
+      ...savedProjects
+        .map((project) => project.projectType?.trim())
+        .filter((value): value is string => Boolean(value)),
+      ...(typeFilter !== 'all' ? [typeFilter] : []),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
 
-    const filtered = savedProjects.filter((project) => {
-      if (statusFilter !== 'all' && project.status !== statusFilter) return false;
-      if (typeFilter !== 'all' && (project.projectType ?? '') !== typeFilter) {
-        return false;
-      }
-
-      if (!query) return true;
-
-      return (
-        project.name.toLowerCase().includes(query) ||
-        (project.projectType ?? '').toLowerCase().includes(query) ||
-        (project.clientName ?? '').toLowerCase().includes(query) ||
-        (project.description ?? '').toLowerCase().includes(query)
-      );
-    });
-
-    return [...filtered].sort((a, b) => {
-      if (sortBy === 'title_asc') {
-        return a.name.localeCompare(b.name);
-      }
-      if (sortBy === 'created_desc') {
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      }
-      if (sortBy === 'updated_asc') {
-        return new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
-      }
-      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-    });
-  }, [savedProjects, searchQuery, statusFilter, typeFilter, sortBy]);
+  const filteredProjects = savedProjects;
 
   async function handleConfirmDestructive() {
     if (!pendingAction) return;
@@ -165,7 +164,8 @@ export function ProjectHistoryWorkspace() {
                 Project Analysis History
               </h1>
               <Badge variant="teal" className="tabular-nums">
-                {savedProjects.length} {savedProjects.length === 1 ? 'Project' : 'Projects'}
+                {historyMeta?.total ?? savedProjects.length}{' '}
+                {(historyMeta?.total ?? savedProjects.length) === 1 ? 'Project' : 'Projects'}
               </Badge>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:text-sm">
@@ -211,8 +211,11 @@ export function ProjectHistoryWorkspace() {
                 id="history-search"
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by project title, client, or project type..."
+                onChange={(e) => {
+                  setPage(1);
+                  setSearchQuery(e.target.value);
+                }}
+                placeholder="Search by project title..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-[#101B35] placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/15"
               />
             </div>
@@ -225,7 +228,10 @@ export function ProjectHistoryWorkspace() {
               <select
                 id="history-type-filter"
                 value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
+                onChange={(e) => {
+                  setPage(1);
+                  setTypeFilter(e.target.value);
+                }}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
               >
                 <option value="all">All Project Types</option>
@@ -245,7 +251,10 @@ export function ProjectHistoryWorkspace() {
               <select
                 id="history-sort"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as ProjectSortOption)}
+                onChange={(e) => {
+                  setPage(1);
+                  setSortBy(e.target.value as ProjectSortOption);
+                }}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/15"
               >
                 <option value="updated_desc">Last Updated (Newest)</option>
@@ -265,7 +274,10 @@ export function ProjectHistoryWorkspace() {
                     key={statusOption}
                     type="button"
                     aria-pressed={statusFilter === statusOption}
-                    onClick={() => setStatusFilter(statusOption)}
+                    onClick={() => {
+                      setPage(1);
+                      setStatusFilter(statusOption);
+                    }}
                     className={cn(
                       'rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer',
                       statusFilter === statusOption
@@ -285,6 +297,7 @@ export function ProjectHistoryWorkspace() {
                 variant="ghost"
                 size="sm"
                 onClick={() => {
+                  setPage(1);
                   setSearchQuery('');
                   setStatusFilter('all');
                   setTypeFilter('all');
@@ -356,7 +369,7 @@ export function ProjectHistoryWorkspace() {
             </div>
           </CardContent>
         </Card>
-      ) : savedProjects.length === 0 ? (
+      ) : savedProjects.length === 0 && !hasActiveFilters ? (
         <Card className="mx-auto max-w-2xl border-slate-200/90 bg-white p-8 text-center shadow-xs">
           <CardContent className="space-y-4 p-0">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-teal-200 bg-teal-50 text-teal-700">
@@ -392,6 +405,7 @@ export function ProjectHistoryWorkspace() {
               variant="outline"
               size="sm"
               onClick={() => {
+                setPage(1);
                 setSearchQuery('');
                 setStatusFilter('all');
                 setTypeFilter('all');
@@ -417,9 +431,16 @@ export function ProjectHistoryWorkspace() {
                     <Badge variant="navy" className="text-[11px]">
                       {project.projectType || 'General Project'}
                     </Badge>
-                    <Badge variant={statusMeta.variant} className="text-[11px]">
-                      {statusMeta.label}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      {project.latestBriefVersion !== undefined && (
+                        <Badge variant="outline" className="text-[10px] tabular-nums">
+                          v{project.latestBriefVersion}
+                        </Badge>
+                      )}
+                      <Badge variant={statusMeta.variant} className="text-[11px]">
+                        {statusMeta.label}
+                      </Badge>
+                    </div>
                   </div>
 
                   <CardTitle className="mt-2 line-clamp-2 font-display text-base font-bold leading-snug text-[#101B35]">
@@ -517,6 +538,36 @@ export function ProjectHistoryWorkspace() {
         </div>
       )}
 
+      {historyMeta && historyMeta.totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white px-5 py-3 text-xs text-slate-600 shadow-2xs">
+          <span className="tabular-nums">
+            Page {historyMeta.page} of {historyMeta.totalPages} · {historyMeta.total} total projects
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={historyMeta.page <= 1 || historyLoading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Previous
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!historyMeta.hasMore || historyLoading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       <EditSavedProjectModal
         project={editingProject}
         onClose={() => setEditingProject(null)}
@@ -532,7 +583,7 @@ export function ProjectHistoryWorkspace() {
         description={
           pendingAction?.type === 'archive'
             ? `Are you sure you want to archive "${pendingAction.project.name}"? You can still find it under the Archived filter later.`
-            : `Are you sure you want to permanently delete "${pendingAction?.project.name}"? This action cannot be undone once backend deletion is connected.`
+            : `Are you sure you want to permanently delete "${pendingAction?.project.name}"? This action cannot be undone.`
         }
         confirmLabel={
           pendingAction?.type === 'archive' ? 'Archive Project' : 'Delete Project'
@@ -543,12 +594,7 @@ export function ProjectHistoryWorkspace() {
       />
 
       {showAuthDialog && (
-        <AuthDialog
-          onClose={() => {
-            setShowAuthDialog(false);
-            void loadSavedProjects();
-          }}
-        />
+        <AuthDialog onClose={() => setShowAuthDialog(false)} />
       )}
     </section>
   );

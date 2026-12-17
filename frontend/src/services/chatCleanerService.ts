@@ -1,77 +1,118 @@
+import { ApiError, apiRequest } from '@/services/apiClient';
 import type {
+  BackendCleanChatResponse,
   CleanChatRequestPayload,
   CleanedChatResult,
 } from '@/types/chatCleaner';
 
-export class ChatCleanerPendingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ChatCleanerPendingError';
-  }
+export const MIN_CHAT_CONVERSATION_LENGTH = 15;
+export const MAX_CHAT_CONVERSATION_LENGTH = 50000;
+
+function mapBackendChatResponse(data: BackendCleanChatResponse): CleanedChatResult {
+  return {
+    sourceType: data.sourceType,
+    projectRequirements: (data.projectRequirements ?? []).map((item, idx) => ({
+      id: `req-${idx + 1}`,
+      text: item.description ? `${item.title}: ${item.description}` : item.title,
+      badge: [item.priority, item.category, item.status].filter(Boolean).join(' · ') || undefined,
+      meta: item.speaker ? `Speaker: ${item.speaker}` : undefined,
+      quote: item.sourceQuote,
+    })),
+    deliverables: (data.deliverables ?? []).map((item, idx) => ({
+      id: `del-${idx + 1}`,
+      text: item.description ? `${item.title}: ${item.description}` : item.title,
+      badge: item.basis,
+      quote: item.sourceQuote,
+    })),
+    deadlines: (data.deadlines ?? []).map((item, idx) => ({
+      id: `dl-${idx + 1}`,
+      text: `${item.item} — ${item.dateOrTimeframe}`,
+      badge: item.isHardDeadline ? 'Hard deadline' : 'Target',
+      meta: item.speaker ? `Speaker: ${item.speaker}` : undefined,
+      quote: item.sourceQuote,
+    })),
+    clientExpectations: (data.clientExpectations ?? []).map((item, idx) => ({
+      id: `exp-${idx + 1}`,
+      text: item.expectation,
+      badge: [item.category, item.isExplicit === false ? 'Implicit' : 'Explicit']
+        .filter(Boolean)
+        .join(' · '),
+    })),
+    constraints: (data.constraints ?? []).map((item, idx) => ({
+      id: `con-${idx + 1}`,
+      text: item.description,
+      badge: item.type,
+      quote: item.sourceQuote,
+    })),
+    irrelevantMessages: (data.irrelevantMessages ?? []).map((item, idx) => ({
+      id: `irr-${idx + 1}`,
+      text: item.message,
+      badge: item.reason,
+      meta: item.speaker ? `Speaker: ${item.speaker}` : undefined,
+    })),
+    missingInformation: (data.missingInformation ?? []).map((item, idx) => ({
+      id: `miss-${idx + 1}`,
+      text: item.whyItMatters ? `${item.topic}: ${item.whyItMatters}` : item.topic,
+      badge: item.impact,
+    })),
+    clarificationQuestions: (data.clarificationQuestions ?? []).map((item, idx) => ({
+      id: `cq-${idx + 1}`,
+      text: item.question,
+      badge: [item.priority, item.targetAudience].filter(Boolean).join(' · ') || undefined,
+      meta: item.whyAsking,
+    })),
+    contradictions: (data.contradictions ?? []).map((item, idx) => ({
+      id: `contra-${idx + 1}`,
+      text: item.summary,
+      meta:
+        item.statementA && item.statementB
+          ? `"${item.statementA}" vs "${item.statementB}"${
+              item.resolutionNeeded ? ` — Resolution: ${item.resolutionNeeded}` : ''
+            }`
+          : item.resolutionNeeded,
+    })),
+    cleanedBriefInput: data.cleanedBriefInput ?? '',
+    modelMetadata: data.modelMetadata,
+  };
 }
 
 /**
- * Isolated frontend integration boundary for the Messy Chat Cleaner feature.
- *
- * PENDING BACKEND & AI INTEGRATION:
- * - No backend endpoint is currently implemented for chat conversation cleaning.
- * - When ready, set VITE_CHAT_CLEANER_ENDPOINT (or wire the agreed backend route)
- *   to accept POST JSON: { rawConversation: string, sourceFormat: string }
- *   and return { success: true, data: CleanedChatResult }.
+ * Calls POST /api/chat/clean using `sourceType` per API_CONTRACTS.md.
  */
 export async function cleanClientConversation(
   payload: CleanChatRequestPayload
 ): Promise<CleanedChatResult> {
   const trimmed = payload.rawConversation.trim();
-  if (!trimmed) {
-    throw new Error('Please paste a client conversation before running the cleaner.');
-  }
-
-  const configuredEndpoint = (import.meta.env.VITE_CHAT_CLEANER_ENDPOINT ?? '').trim();
-
-  if (!configuredEndpoint) {
-    throw new ChatCleanerPendingError(
-      'AI chat extraction is pending backend integration. Connect the chat-cleaner AI endpoint via chatCleanerService.ts (or VITE_CHAT_CLEANER_ENDPOINT) to automatically extract requirements, deliverables, deadlines, expectations, constraints, and irrelevant messages.'
+  if (trimmed.length < MIN_CHAT_CONVERSATION_LENGTH) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `Please paste at least ${MIN_CHAT_CONVERSATION_LENGTH} characters of client conversation before running the cleaner.`
     );
   }
 
-  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-  const endpoint = configuredEndpoint.startsWith('http')
-    ? configuredEndpoint
-    : `${baseUrl}${configuredEndpoint}`;
+  if (trimmed.length > MAX_CHAT_CONVERSATION_LENGTH) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `Conversation exceeds the ${MAX_CHAT_CONVERSATION_LENGTH.toLocaleString()}-character limit (${trimmed.length.toLocaleString()} characters). Please trim older messages and try again.`
+    );
+  }
 
-  const response = await fetch(endpoint, {
+  const requestBody: Record<string, unknown> = {
+    rawConversation: trimmed,
+    sourceType: payload.sourceType,
+  };
+
+  if (payload.projectTitle?.trim()) requestBody.projectTitle = payload.projectTitle.trim();
+  if (payload.clientName?.trim()) requestBody.clientName = payload.clientName.trim();
+  if (payload.projectType?.trim()) requestBody.projectType = payload.projectType.trim();
+
+  const { data } = await apiRequest<BackendCleanChatResponse>('/api/chat/clean', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      rawConversation: trimmed,
-      sourceFormat: payload.sourceFormat,
-    }),
+    auth: 'optional',
+    body: JSON.stringify(requestBody),
   });
 
-  let body: {
-    success?: boolean;
-    data?: CleanedChatResult;
-    error?: { message?: string };
-  };
-
-  try {
-    body = (await response.json()) as typeof body;
-  } catch {
-    throw new Error(`Unexpected response from chat cleaner API (HTTP ${response.status}).`);
-  }
-
-  if (!response.ok || !body.success || !body.data) {
-    throw new Error(
-      body.error?.message ?? `Unable to clean conversation (HTTP ${response.status}).`
-    );
-  }
-
-  return {
-    ...body.data,
-    meta: {
-      ...body.data.meta,
-      isBackendConnected: true,
-    },
-  };
+  return mapBackendChatResponse(data);
 }
