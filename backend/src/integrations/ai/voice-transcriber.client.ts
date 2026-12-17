@@ -1,6 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
 import { env } from '../../config/env';
 import type { GeminiAudioMimeType, TranscriptionMode } from '../../schemas/voice.schema';
+import type { VoiceMetadataInput } from '../../types/ai-contract.types';
 import { AppError } from '../../utils/app-error';
 import { createGeminiClient, mapGeminiError, withGeminiRetries } from './gemini.shared';
 
@@ -22,6 +23,8 @@ export interface VoiceTranscriptionResult {
   analysisPayloadTemplate: {
     rawRequest: string;
     additionalContext: string;
+    inputSource: 'voice_transcript';
+    voiceMetadata?: VoiceMetadataInput;
   };
   modelMetadata: {
     provider: string;
@@ -153,6 +156,11 @@ export class GeminiVoiceTranscriberClient implements VoiceTranscriber {
       );
     }
 
+    const voiceMetadata: VoiceMetadataInput = {
+      ...(input.languageCodes?.[0] ? { language: input.languageCodes[0] } : {}),
+      ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
+    };
+
     return {
       transcript,
       mode: input.mode,
@@ -162,6 +170,8 @@ export class GeminiVoiceTranscriberClient implements VoiceTranscriber {
       analysisPayloadTemplate: {
         rawRequest: transcript,
         additionalContext: 'Transcribed from voice requirement input',
+        inputSource: 'voice_transcript',
+        ...(Object.keys(voiceMetadata).length > 0 ? { voiceMetadata } : {}),
       },
       modelMetadata: {
         provider: 'google-gemini',

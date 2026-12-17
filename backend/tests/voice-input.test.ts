@@ -32,12 +32,14 @@ describe('Round 3 Feature 3: Voice-Based Requirement Input', () => {
   let server: Server;
   let baseUrl: string;
   let lastTranscribeCall: any = null;
+  let lastAnalyzeCall: any = null;
 
   beforeEach(async () => {
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     lastTranscribeCall = null;
+    lastAnalyzeCall = null;
     const app = createApp();
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => resolve());
@@ -77,7 +79,9 @@ describe('Round 3 Feature 3: Voice-Based Requirement Input', () => {
       new GeminiBriefAiAdapter({
         apiKey: 'test-key',
         service: {
-          analyze: async () => ({
+          analyze: async (aiInput: any) => {
+            lastAnalyzeCall = aiInput;
+            return {
             success: true as const,
             data: {
               meta: {
@@ -139,7 +143,8 @@ describe('Round 3 Feature 3: Voice-Based Requirement Input', () => {
               unverifiedClaimWarnings: [],
               clarityScore: { overallScore: 80, rating: 'clear', summary: 'Clear voice brief.' },
             },
-          }),
+          };
+          },
         },
       })
     );
@@ -162,6 +167,11 @@ describe('Round 3 Feature 3: Voice-Based Requirement Input', () => {
     assert.equal(transcribeBody.data.mimeType, 'audio/webm');
     assert.equal(transcribeBody.data.mode, 'smart');
     assert.equal(transcribeBody.data.durationSeconds, 42);
+    assert.equal(transcribeBody.data.analysisPayloadTemplate.inputSource, 'voice_transcript');
+    assert.deepEqual(transcribeBody.data.analysisPayloadTemplate.voiceMetadata, {
+      language: 'en-US',
+      durationSeconds: 42,
+    });
     assert.ok(transcribeBody.data.transcript.includes('barcode scanning'));
     assert.equal(lastTranscribeCall.store, false);
     assert.equal(lastTranscribeCall.input[0].mime_type, 'audio/webm');
@@ -173,12 +183,19 @@ describe('Round 3 Feature 3: Voice-Based Requirement Input', () => {
       body: JSON.stringify({
         rawRequest: transcribeBody.data.analysisPayloadTemplate.rawRequest,
         additionalContext: transcribeBody.data.analysisPayloadTemplate.additionalContext,
+        inputSource: transcribeBody.data.analysisPayloadTemplate.inputSource,
+        voiceMetadata: transcribeBody.data.analysisPayloadTemplate.voiceMetadata,
         save: false,
       }),
     });
     assert.equal(analyzeRes.status, 200);
     const analyzeBody = (await analyzeRes.json()) as any;
     assert.equal(analyzeBody.data.analysis.title, 'Inventory Management Dashboard');
+    assert.equal(lastAnalyzeCall.inputSource, 'voice_transcript');
+    assert.deepEqual(lastAnalyzeCall.voiceMetadata, {
+      language: 'en-US',
+      durationSeconds: 42,
+    });
   });
 
   it('supports JSON base64 audio payloads for supported formats', async () => {

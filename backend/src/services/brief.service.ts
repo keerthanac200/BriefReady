@@ -92,6 +92,8 @@ export class BriefService {
         clientName: input.clientName,
         projectType: input.projectType,
         additionalContext: input.additionalContext,
+        inputSource: input.inputSource,
+        voiceMetadata: input.voiceMetadata,
       });
       analysis = detailed.analysis;
       intelligence = detailed.intelligence;
@@ -102,6 +104,8 @@ export class BriefService {
         clientName: input.clientName,
         projectType: input.projectType,
         additionalContext: input.additionalContext,
+        inputSource: input.inputSource,
+        voiceMetadata: input.voiceMetadata,
       });
     }
 

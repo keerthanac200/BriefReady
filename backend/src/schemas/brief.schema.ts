@@ -78,22 +78,48 @@ export const structuredBriefPayloadSchema = z.object({
     .default([]),
 });
 
-export const analyzeBriefBodySchema = z.object({
-  rawRequest: z
-    .string()
-    .trim()
-    .min(10, 'Client request must be at least 10 characters')
-    .max(25000, 'Client request cannot exceed 25,000 characters'),
-  projectTitle: z.string().trim().min(2).max(160).optional(),
-  clientName: z.string().trim().min(2).max(120).optional(),
-  projectType: z.string().trim().min(2).max(80).optional(),
-  additionalContext: z.string().trim().max(5000).optional(),
-  projectId: z.string().uuid('projectId must be a valid UUID').optional(),
-  save: z.boolean().default(false),
-  idempotencyKey: z.string().trim().min(4).max(128).optional(),
-  // Preserve Round 2 behavior where re-analyzing with save:true creates a fresh brief unless opt-out
-  allowDuplicate: z.boolean().optional().default(true),
+export const briefInputSourceSchema = z.enum(['text', 'voice_transcript', 'cleaned_chat']);
+
+export const voiceMetadataBodySchema = z.object({
+  wasTranscriptEdited: z.boolean().optional(),
+  language: z.string().trim().min(2).max(20).optional(),
+  durationSeconds: z.number().nonnegative().max(7200).optional(),
 });
+
+export const analyzeBriefBodySchema = z
+  .object({
+    rawRequest: z
+      .string()
+      .trim()
+      .min(10, 'Client request must be at least 10 characters')
+      .max(15000, 'Client request cannot exceed 15,000 characters'),
+    projectTitle: z.string().trim().min(2).max(160).optional(),
+    clientName: z.string().trim().min(2).max(120).optional(),
+    projectType: z.string().trim().min(2).max(80).optional(),
+    additionalContext: z.string().trim().max(5000).optional(),
+    inputSource: briefInputSourceSchema.optional(),
+    voiceMetadata: voiceMetadataBodySchema.optional(),
+    projectId: z.string().uuid('projectId must be a valid UUID').optional(),
+    save: z.boolean().default(false),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+    // Preserve Round 2 behavior where re-analyzing with save:true creates a fresh brief unless opt-out
+    allowDuplicate: z.boolean().optional().default(true),
+  })
+  .superRefine((data, ctx) => {
+    const additionalContext = data.additionalContext?.trim();
+    if (additionalContext) {
+      const combinedLength =
+        data.rawRequest.length + '\n\nAdditional context:\n'.length + additionalContext.length;
+      if (combinedLength > 15000) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['rawRequest'],
+          message:
+            'Combined client request and additional context cannot exceed 15,000 characters',
+        });
+      }
+    }
+  });
 
 export const createBriefBodySchema = z.object({
   projectId: z.string().uuid('projectId must be a valid UUID'),

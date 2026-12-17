@@ -60,11 +60,17 @@ All responses follow the standard envelope:
 - **Request Body**:
   ```json
   {
-    "rawRequest": "Client requirement text (10..25000 chars; @briefready/ai enforces <= 15000 combined chars when GEMINI_API_KEY is active)",
+    "rawRequest": "Client requirement text (10..15000 chars; combined rawRequest + additionalContext must also be <= 15000 chars)",
     "projectTitle": "Optional project title (2..160 chars)",
     "clientName": "Optional client name (2..120 chars)",
     "projectType": "Optional project type (2..80 chars)",
     "additionalContext": "Optional additional context (max 5000 chars)",
+    "inputSource": "Optional input source: 'text' | 'voice_transcript' | 'cleaned_chat'",
+    "voiceMetadata": {
+      "wasTranscriptEdited": false,
+      "language": "Optional BCP-47/ISO code (2..20 chars, e.g. 'en-US')",
+      "durationSeconds": 45
+    },
     "projectId": "Optional existing owned project UUID when save=true",
     "save": false,
     "idempotencyKey": "optional-client-generated-key",
@@ -460,7 +466,12 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
       "durationSeconds": 45,
       "analysisPayloadTemplate": {
         "rawRequest": "We need an internal inventory management dashboard with barcode scanning...",
-        "additionalContext": "Transcribed from voice requirement input"
+        "additionalContext": "Transcribed from voice requirement input",
+        "inputSource": "voice_transcript",
+        "voiceMetadata": {
+          "language": "en-US",
+          "durationSeconds": 45
+        }
       },
       "modelMetadata": {
         "provider": "google-gemini",
@@ -484,11 +495,17 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
 Whether the transcript comes from `POST /api/voice/transcribe` (after optional freelancer edits) OR from browser-native Web Speech API (`SpeechRecognition`), submit it directly to `POST /api/briefs/analyze`:
 ```json
 {
-  "rawRequest": "<edited or browser-recognized transcript (10..15000 chars for @briefready/ai)>",
+  "rawRequest": "<edited or browser-recognized transcript (10..15000 chars; combined with additionalContext <= 15000)>",
   "projectTitle": "Optional title",
   "clientName": "Optional client name",
   "projectType": "Optional project type",
   "additionalContext": "Transcribed from voice requirement input",
+  "inputSource": "voice_transcript",
+  "voiceMetadata": {
+    "wasTranscriptEdited": true,
+    "language": "en-US",
+    "durationSeconds": 45
+  },
   "save": false
 }
 ```

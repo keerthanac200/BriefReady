@@ -54,6 +54,8 @@ export class GeminiBriefAiAdapter implements DetailedAiAnalyzer {
         clientName: input.clientName?.trim().slice(0, 120) || undefined,
       projectTitle: input.projectTitle?.trim().slice(0, 120) || undefined,
       },
+      ...(input.inputSource ? { inputSource: input.inputSource } : {}),
+      ...(input.voiceMetadata ? { voiceMetadata: input.voiceMetadata } : {}),
     });
     if (!response.success) {
       throw new AppError(
