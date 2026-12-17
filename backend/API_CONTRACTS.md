@@ -305,7 +305,75 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   - `GET /api/briefs/:briefId/versions`
   - `GET /api/briefs/:briefId/versions/:version`
   - `PATCH /api/briefs/:briefId` (supports optional `expectedVersion`, automatically increments `version`, and stores snapshots in `brief_versions`).
-- **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT` (on `PATCH` conflict).
+- **Compare two brief versions (`@briefready/ai` Version Comparison)**:
+  - **Method & Route**: `POST /api/projects/:projectId/versions/compare` and `POST /api/briefs/:briefId/versions/compare`
+  - **Authentication**: Required (`requireAuth`)
+  - **Rate Limiting**: Protected by `aiEndpointRateLimiter` (`429 RATE_LIMIT_EXCEEDED`).
+  - **Request Body**:
+    ```json
+    {
+      "previousVersion": 1,
+      "currentVersion": 2,
+      "briefId": "Optional UUID (accepted on /api/projects/:projectId/versions/compare)"
+    }
+    ```
+    - `previousVersion` and `currentVersion` accept positive 32-bit integers (`1..2147483647`), numeric strings, or version row UUIDs, and must refer to two distinct versions of the same brief.
+  - **Response (`200 OK`)**:
+    ```json
+    {
+      "success": true,
+      "data": {
+        "briefId": "uuid",
+        "projectId": "uuid",
+        "previousVersion": {
+          "id": "uuid",
+          "version": 1,
+          "title": "Acme Client Portal MVP",
+          "changeSummary": "Initial saved brief",
+          "createdAt": "2026-12-17T06:00:00.000Z"
+        },
+        "currentVersion": {
+          "id": "uuid",
+          "version": 2,
+          "title": "Acme Client Portal MVP - Phase 2",
+          "changeSummary": "Added SSO and reporting scope",
+          "createdAt": "2026-12-17T06:05:00.000Z"
+        },
+        "comparison": {
+          "meta": {
+            "comparisonId": "cmp_uuid",
+            "comparedAt": "2026-12-17T06:10:00.000Z",
+            "modelUsed": "gemini-3.5-flash-lite",
+            "previousVersionLabel": "v1",
+            "currentVersionLabel": "v2",
+            "hasChanges": true,
+            "shortCircuitedNoDiff": false,
+            "counts": {
+              "newRequirements": 1,
+              "removedRequirements": 0,
+              "modifiedRequirements": 0,
+              "deadlineChanges": 0,
+              "deliverableChanges": 0,
+              "constraintChanges": 0,
+              "contradictions": 0,
+              "unchangedRequirements": 1
+            }
+          },
+          "newRequirements": [],
+          "removedRequirements": [],
+          "modifiedRequirements": [],
+          "deadlineChanges": [],
+          "deliverableChanges": [],
+          "constraintChanges": [],
+          "contradictions": [],
+          "unchangedRequirements": [],
+          "changeSummary": "Summary of additions, modifications, and open risks between v1 and v2."
+        }
+      }
+    }
+    ```
+  - **Notes**: If both versions normalize to identical content, `@briefready/ai` short-circuits deterministically (`shortCircuitedNoDiff: true`, `hasChanges: false`) without invoking Gemini. Both legacy Round 2 backfilled `brief_versions` rows (`structured_analysis: null`) and modern Round 3 snapshots are supported without silent text truncation.
+- **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT` (on `PATCH` conflict), `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`, `502 INVALID_AI_RESPONSE` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED`, `504 AI_SERVICE_TIMEOUT`.
 
 ---
 

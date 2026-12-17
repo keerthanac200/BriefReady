@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { getAuthContext } from '../middlewares/auth.middleware';
 import type {
+  CompareProjectVersionsInput,
   CreateChecklistItemInput,
   CreateProjectInput,
   CreateRequirementInput,
@@ -15,6 +16,7 @@ import type {
   UpdateTaskInput,
 } from '../schemas/project.schema';
 import { projectService } from '../services/project.service';
+import { versionComparisonService } from '../services/version-comparison.service';
 
 export async function listProjects(req: Request, res: Response): Promise<void> {
   const { supabase, userId } = getAuthContext(req);
@@ -103,6 +105,19 @@ export async function getProjectVersion(req: Request, res: Response): Promise<vo
     query
   );
   res.status(200).json({ success: true, data: snapshot });
+}
+
+export async function compareProjectVersions(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const { projectId } = req.validated?.params as { projectId: string };
+  const input = req.validated?.body as CompareProjectVersionsInput;
+  const result = await versionComparisonService.compareProjectVersions(
+    supabase,
+    userId,
+    projectId,
+    input
+  );
+  res.status(200).json({ success: true, data: result });
 }
 
 export async function addRequirement(req: Request, res: Response): Promise<void> {

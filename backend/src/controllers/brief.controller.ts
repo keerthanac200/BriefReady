@@ -2,12 +2,14 @@ import type { Request, Response } from 'express';
 import { getAuthContext } from '../middlewares/auth.middleware';
 import type {
   AnalyzeBriefInput,
+  CompareBriefVersionsInput,
   CreateBriefInput,
   ListBriefsQuery,
   ListBriefVersionsQuery,
   UpdateBriefInput,
 } from '../schemas/brief.schema';
 import { briefService } from '../services/brief.service';
+import { versionComparisonService } from '../services/version-comparison.service';
 
 export async function analyzeBrief(req: Request, res: Response): Promise<void> {
   const input = req.validated?.body as AnalyzeBriefInput;
@@ -103,5 +105,22 @@ export async function getBriefVersion(req: Request, res: Response): Promise<void
   res.status(200).json({
     success: true,
     data: snapshot,
+  });
+}
+
+export async function compareBriefVersions(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const { briefId } = req.validated?.params as { briefId: string };
+  const input = req.validated?.body as CompareBriefVersionsInput;
+  const result = await versionComparisonService.compareBriefVersions(
+    supabase,
+    userId,
+    briefId,
+    input
+  );
+
+  res.status(200).json({
+    success: true,
+    data: result,
   });
 }

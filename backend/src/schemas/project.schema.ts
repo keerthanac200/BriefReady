@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  compareBriefVersionsBodySchema,
   priorityLevelSchema,
   requirementCategorySchema,
   structuredBriefPayloadSchema,
@@ -158,9 +159,14 @@ export const updateChecklistItemBodySchema = z
     message: 'At least one field must be provided for update',
   });
 
+export const compareProjectVersionsBodySchema = compareBriefVersionsBodySchema.extend({
+  briefId: z.string().uuid('briefId must be a valid UUID').optional(),
+});
+
 export type ListProjectsQuery = z.infer<typeof listProjectsQuerySchema>;
 export type ListProjectVersionsQuery = z.infer<typeof listProjectVersionsQuerySchema>;
 export type GetProjectVersionQuery = z.infer<typeof getProjectVersionQuerySchema>;
+export type CompareProjectVersionsInput = z.infer<typeof compareProjectVersionsBodySchema>;
 export type CreateProjectInput = z.infer<typeof createProjectBodySchema>;
 export type SaveProjectInput = z.infer<typeof saveProjectBodySchema>;
 export type UpdateProjectInput = z.infer<typeof updateProjectBodySchema>;

@@ -3,6 +3,7 @@ import {
   addChecklistItem,
   addRequirement,
   addTask,
+  compareProjectVersions,
   createProject,
   deleteProject,
   getProjectById,
@@ -16,9 +17,11 @@ import {
   updateTask,
 } from '../controllers/project.controller';
 import { requireAuth } from '../middlewares/auth.middleware';
+import { aiEndpointRateLimiter } from '../middlewares/rate-limit.middleware';
 import { validateRequest } from '../middlewares/validate.middleware';
 import {
   checklistItemIdParamSchema,
+  compareProjectVersionsBodySchema,
   createChecklistItemBodySchema,
   createProjectBodySchema,
   createRequirementBodySchema,
@@ -80,6 +83,12 @@ projectRouter.get(
   '/:projectId/versions',
   validateRequest({ params: projectIdParamSchema, query: listProjectVersionsQuerySchema }),
   listProjectVersions
+);
+projectRouter.post(
+  '/:projectId/versions/compare',
+  aiEndpointRateLimiter,
+  validateRequest({ params: projectIdParamSchema, body: compareProjectVersionsBodySchema }),
+  compareProjectVersions
 );
 projectRouter.get(
   '/:projectId/versions/:version',

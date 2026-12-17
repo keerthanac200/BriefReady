@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   analyzeBrief,
+  compareBriefVersions,
   createBrief,
   getBriefById,
   getBriefVersion,
@@ -15,6 +16,7 @@ import {
   analyzeBriefBodySchema,
   briefIdParamSchema,
   briefVersionParamSchema,
+  compareBriefVersionsBodySchema,
   createBriefBodySchema,
   listBriefsQuerySchema,
   listBriefVersionsQuerySchema,
@@ -42,6 +44,13 @@ briefRouter.get(
   requireAuth,
   validateRequest({ params: briefIdParamSchema, query: listBriefVersionsQuerySchema }),
   listBriefVersions
+);
+briefRouter.post(
+  '/:briefId/versions/compare',
+  requireAuth,
+  aiEndpointRateLimiter,
+  validateRequest({ params: briefIdParamSchema, body: compareBriefVersionsBodySchema }),
+  compareBriefVersions
 );
 briefRouter.get(
   '/:briefId/versions/:version',

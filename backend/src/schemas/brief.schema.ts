@@ -179,9 +179,25 @@ export const listBriefVersionsQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+export const versionReferenceInputSchema = z.preprocess(
+  (val) => (typeof val === 'number' && Number.isInteger(val) ? String(val) : val),
+  versionIdentifierSchema
+);
+
+export const compareBriefVersionsBodySchema = z
+  .object({
+    previousVersion: versionReferenceInputSchema,
+    currentVersion: versionReferenceInputSchema,
+  })
+  .refine((data) => data.previousVersion !== data.currentVersion, {
+    message: 'previousVersion and currentVersion must refer to different versions',
+    path: ['currentVersion'],
+  });
+
 export type StructuredBriefPayload = z.infer<typeof structuredBriefPayloadSchema>;
 export type AnalyzeBriefInput = z.infer<typeof analyzeBriefBodySchema>;
 export type CreateBriefInput = z.infer<typeof createBriefBodySchema>;
 export type UpdateBriefInput = z.infer<typeof updateBriefBodySchema>;
 export type ListBriefsQuery = z.infer<typeof listBriefsQuerySchema>;
 export type ListBriefVersionsQuery = z.infer<typeof listBriefVersionsQuerySchema>;
+export type CompareBriefVersionsInput = z.infer<typeof compareBriefVersionsBodySchema>;

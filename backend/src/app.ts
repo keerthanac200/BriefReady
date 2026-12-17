@@ -4,11 +4,13 @@ import helmet from 'helmet';
 import { env } from './config/env';
 import { createConfiguredAiClient } from './integrations/ai/ai.client';
 import { createConfiguredChatCleanerClient } from './integrations/ai/chat-cleaner.client';
+import { createConfiguredVersionComparisonClient } from './integrations/ai/version-comparison.client';
 import { createConfiguredVoiceTranscriber } from './integrations/ai/voice-transcriber.client';
 import { errorHandler } from './middlewares/error.middleware';
 import { apiRouter } from './routes';
 import { briefService } from './services/brief.service';
 import { chatCleanerService } from './services/chat-cleaner.service';
+import { versionComparisonService } from './services/version-comparison.service';
 import { voiceService } from './services/voice.service';
 
 /**
@@ -28,6 +30,11 @@ export function createApp() {
   const voiceTranscriber = createConfiguredVoiceTranscriber();
   if (voiceTranscriber) {
     voiceService.setTranscriber(voiceTranscriber);
+  }
+
+  const versionComparer = createConfiguredVersionComparisonClient();
+  if (versionComparer) {
+    versionComparisonService.setComparer(versionComparer);
   }
 
   const app = express();
