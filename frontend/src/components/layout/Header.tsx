@@ -2,7 +2,10 @@
 import { useEffect, useState } from 'react';
 import {
   FileCheck2,
+  FolderKanban,
   LayoutDashboard,
+  MessagesSquare,
+  Mic,
   PenLine,
   Plus,
   LogIn,
@@ -23,7 +26,7 @@ import { cn } from '@/lib/utils';
 import { useBriefStore } from '@/store/useBriefStore';
 
 export function Header() {
-  const { activeWorkspace, setActiveWorkspace, analysis } = useBriefStore();
+  const { activeWorkspace, setActiveWorkspace, analysis, loadSavedProjects } = useBriefStore();
 
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [showAuthDialog, setShowAuthDialog] = useState(() =>
@@ -38,6 +41,9 @@ export function Header() {
       if (mounted) {
         setUserEmail(session?.user.email ?? null);
         setAuthError('');
+        if (useBriefStore.getState().activeWorkspace === 'history') {
+          void loadSavedProjects();
+        }
       }
     });
 
@@ -55,7 +61,7 @@ export function Header() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [loadSavedProjects]);
 
   async function handleSignOut() {
     setAuthError('');
@@ -69,51 +75,83 @@ export function Header() {
     }
   }
 
+  const navItems = [
+    {
+      id: 'request' as const,
+      label: 'Request',
+      mobileLabel: 'Request',
+      icon: PenLine,
+    },
+    {
+      id: 'cleaner' as const,
+      label: 'Chat Cleaner',
+      mobileLabel: 'Cleaner',
+      icon: MessagesSquare,
+    },
+    {
+      id: 'voice' as const,
+      label: 'Voice Input',
+      mobileLabel: 'Voice',
+      icon: Mic,
+    },
+    {
+      id: 'analysis' as const,
+      label: 'Analysis',
+      mobileLabel: 'Analysis',
+      icon: LayoutDashboard,
+      showDot: Boolean(analysis),
+    },
+    {
+      id: 'history' as const,
+      label: 'History',
+      mobileLabel: 'History',
+      icon: FolderKanban,
+    },
+  ];
+
   const workspaceTabs = (fullWidthMobile: boolean) => (
     <nav
       aria-label="Workspace navigation"
       className={cn(
         'items-center rounded-xl border border-slate-200/90 bg-slate-100/80 p-1',
         fullWidthMobile
-          ? 'grid w-full grid-cols-2 sm:hidden'
-          : 'hidden sm:flex sm:shrink-0'
+          ? 'grid w-full grid-cols-5 gap-0.5 md:hidden'
+          : 'hidden md:flex md:shrink-0 md:gap-0.5'
       )}
     >
-      <button
-        type="button"
-        aria-current={activeWorkspace === 'request' ? 'page' : undefined}
-        onClick={() => setActiveWorkspace('request')}
-        className={cn(
-          'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:text-sm',
-          activeWorkspace === 'request'
-            ? 'bg-white text-[#101B35] shadow-2xs'
-            : 'text-slate-600 hover:text-[#101B35]'
-        )}
-      >
-        <PenLine className="h-3.5 w-3.5 shrink-0 text-teal-600" />
-        <span>Request</span>
-      </button>
-
-      <button
-        type="button"
-        aria-current={activeWorkspace === 'analysis' ? 'page' : undefined}
-        onClick={() => setActiveWorkspace('analysis')}
-        className={cn(
-          'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:text-sm',
-          activeWorkspace === 'analysis'
-            ? 'bg-white text-[#101B35] shadow-2xs'
-            : 'text-slate-600 hover:text-[#101B35]'
-        )}
-      >
-        <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-teal-600" />
-        <span>Analysis</span>
-        {analysis && (
-          <span
-            className="ml-0.5 inline-flex h-2 w-2 shrink-0 rounded-full bg-teal-500"
-            aria-hidden="true"
-          />
-        )}
-      </button>
+      {navItems.map((item) => {
+        const Icon = item.icon;
+        const isActive = activeWorkspace === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={isActive ? 'page' : undefined}
+            onClick={() => setActiveWorkspace(item.id)}
+            className={cn(
+              'inline-flex items-center justify-center whitespace-nowrap rounded-lg font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
+              fullWidthMobile
+                ? 'flex-col gap-0.5 px-1 py-1.5 text-[11px]'
+                : 'gap-1.5 px-2.5 py-1.5 text-xs lg:px-3 lg:text-sm',
+              isActive
+                ? 'bg-white text-[#101B35] shadow-2xs'
+                : 'text-slate-600 hover:text-[#101B35]'
+            )}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+            <span>{fullWidthMobile ? item.mobileLabel : item.label}</span>
+            {item.showDot && (
+              <span
+                className={cn(
+                  'inline-flex h-2 w-2 shrink-0 rounded-full bg-teal-500',
+                  fullWidthMobile && 'hidden'
+                )}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        );
+      })}
     </nav>
   );
 
@@ -139,7 +177,7 @@ export function Header() {
                 </span>
                 <Badge
                   variant="outline"
-                  className="hidden text-[11px] font-medium text-slate-500 lg:inline-flex"
+                  className="hidden text-[11px] font-medium text-slate-500 xl:inline-flex"
                 >
                   Requirement Intelligence
                 </Badge>
@@ -224,7 +262,7 @@ export function Header() {
           )}
 
           {/* Mobile Workspace Navigation */}
-          <div className="pb-2.5 sm:hidden">{workspaceTabs(true)}</div>
+          <div className="pb-2.5 md:hidden">{workspaceTabs(true)}</div>
         </div>
       </header>
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, FileText, Pencil, RotateCcw } from 'lucide-react';
+import { Eye, FileText, Loader2, Pencil, RotateCcw, Save } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -47,7 +47,14 @@ const BRIEF_SECTIONS: Array<{
 ];
 
 export function ProjectBriefEditor({ analysis }: ProjectBriefEditorProps) {
-  const { initialBriefSnapshot, updateBriefField, resetBriefDraft } = useBriefStore();
+  const {
+    initialBriefSnapshot,
+    activeSavedProject,
+    isSavingProject,
+    updateBriefField,
+    resetBriefDraft,
+    saveChangesToActiveProject,
+  } = useBriefStore();
   const [mode, setMode] = useState<'edit' | 'preview'>('edit');
 
   const { brief } = analysis;
@@ -121,6 +128,23 @@ export function ProjectBriefEditor({ analysis }: ProjectBriefEditorProps) {
               <RotateCcw className="h-3.5 w-3.5" />
               Reset Draft
             </Button>
+
+            {activeSavedProject && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!isModified || isSavingProject}
+                onClick={() => void saveChangesToActiveProject()}
+              >
+                {isSavingProject ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5 text-teal-600" />
+                )}
+                {isSavingProject ? 'Saving...' : 'Save Changes'}
+              </Button>
+            )}
 
             <CopyButton
               text={completeBriefMarkdown}

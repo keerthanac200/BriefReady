@@ -1,6 +1,6 @@
 export type AnalysisStatus = 'idle' | 'analyzing' | 'ready' | 'error';
 
-export type WorkspaceView = 'request' | 'analysis';
+export type WorkspaceView = 'request' | 'cleaner' | 'voice' | 'analysis' | 'history';
 
 export type PriorityLevel = 'high' | 'medium' | 'low';
 

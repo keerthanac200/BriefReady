@@ -1,9 +1,15 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookmarkCheck,
+  BookmarkPlus,
   CheckCircle2,
   CircleHelp,
   FileSearch,
+  FolderKanban,
+  Loader2,
+  Save,
   Sparkles,
 } from 'lucide-react';
 import { CopyBriefPdfButton } from '@/components/analysis/CopyBriefPdfButton';
@@ -15,6 +21,7 @@ import { RequirementSectionCard } from '@/components/analysis/RequirementSection
 import { SummaryStatsCards } from '@/components/analysis/SummaryStatsCards';
 import { TechStackRecommendations } from '@/components/analysis/TechStackRecommendations';
 import { VaguenessIndicators } from '@/components/analysis/VaguenessIndicators';
+import { SaveProjectDialog } from '@/components/history/SaveProjectDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -23,7 +30,20 @@ import { formatCompleteBrief } from '@/lib/formatBrief';
 import { useBriefStore } from '@/store/useBriefStore';
 
 export function AnalysisWorkspace() {
-  const { analysis, status, errorMessage, setActiveWorkspace, analyzeRequest } = useBriefStore();
+  const {
+    analysis,
+    status,
+    errorMessage,
+    activeSavedProject,
+    isSavingProject,
+    saveProjectError,
+    saveProjectSuccessMessage,
+    setActiveWorkspace,
+    analyzeRequest,
+    saveChangesToActiveProject,
+    clearSaveStatus,
+  } = useBriefStore();
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
 
   if (status === 'analyzing') {
     return (
@@ -122,6 +142,12 @@ export function AnalysisWorkspace() {
             <Badge variant="teal" className="tabular-nums">
               {analysis.confidenceScore ?? "N/A"}{analysis.confidenceScore !== null && "%"} Clarity Score
             </Badge>
+            {activeSavedProject && (
+              <Badge variant="confirmed" className="text-[11px]">
+                <BookmarkCheck className="h-3 w-3" />
+                Saved in History
+              </Badge>
+            )}
             {analysis.isMockPreview ? (
               <Badge variant="outline" className="text-[11px]">
                 Sample / Mock Preview · Backend AI Pending
@@ -138,6 +164,12 @@ export function AnalysisWorkspace() {
             {analysis.brief.projectTitle}
           </h1>
           <p className="text-xs text-slate-500">
+            {activeSavedProject && (
+              <Badge variant="confirmed" className="text-[11px]">
+                <BookmarkCheck className="h-3 w-3" />
+                Saved in History
+              </Badge>
+            )}
             {analysis.isMockPreview ? (
               <>
                 Generated at {analysis.analyzedAt} using structured mock preview data. Connect{' '}
@@ -168,6 +200,35 @@ export function AnalysisWorkspace() {
             <ArrowLeft className="h-3.5 w-3.5" />
             Edit Request
           </Button>
+          {activeSavedProject ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSavingProject}
+              onClick={() => void saveChangesToActiveProject()}
+            >
+              {isSavingProject ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5 text-teal-600" />
+              )}
+              {isSavingProject ? 'Saving...' : 'Save Changes'}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                clearSaveStatus();
+                setShowSaveDialog(true);
+              }}
+            >
+              <BookmarkPlus className="h-3.5 w-3.5 text-teal-600" />
+              Save to History
+            </Button>
+          )}
           <CopyButton
             text={formatCompleteBrief(analysis)}
             label="Copy Complete Brief"
@@ -178,6 +239,39 @@ export function AnalysisWorkspace() {
           <CopyBriefPdfButton analysis={analysis} />
         </div>
       </div>
+
+      {saveProjectSuccessMessage && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+        >
+          <span className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            {saveProjectSuccessMessage}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setActiveWorkspace('history')}
+          >
+            <FolderKanban className="h-3.5 w-3.5" />
+            View History
+          </Button>
+        </div>
+      )}
+
+      {saveProjectError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+        >
+          <span>{saveProjectError}</span>
+          <Button type="button" variant="outline" size="sm" onClick={clearSaveStatus}>
+            Dismiss
+          </Button>
+        </div>
+      )}
 
       {status === 'error' && errorMessage && (
         <div
@@ -252,6 +346,11 @@ export function AnalysisWorkspace() {
 
       {/* 10–11. Editable Project Brief & Complete Copy Controls */}
       <ProjectBriefEditor analysis={analysis} />
+
+      <SaveProjectDialog
+        open={showSaveDialog}
+        onClose={() => setShowSaveDialog(false)}
+      />
     </section>
   );
 }

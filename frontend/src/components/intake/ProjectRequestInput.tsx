@@ -4,6 +4,8 @@ import {
   Eraser,
   Loader2,
   MessageSquareText,
+  MessagesSquare,
+  Mic,
   Sparkles,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -147,6 +149,35 @@ export function ProjectRequestInput() {
                         ? `Add at least ${20 - trimmedLength} more ${20 - trimmedLength === 1 ? 'character' : 'characters'} to analyze`
                         : 'Ready to analyze'}
                     </span>
+                  </div>
+
+                  {/* Quick Switchers to Round 3 Input Tools */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
+                    <span>Prefer to clean a long chat or dictate notes?</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => setActiveWorkspace('cleaner')}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        <MessagesSquare className="h-3.5 w-3.5 text-teal-600" />
+                        Messy Chat Cleaner
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => setActiveWorkspace('voice')}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        <Mic className="h-3.5 w-3.5 text-teal-600" />
+                        Voice Input
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
