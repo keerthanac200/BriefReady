@@ -5,6 +5,10 @@ import type {
   CreateProjectInput,
   CreateRequirementInput,
   CreateTaskInput,
+  GetProjectVersionQuery,
+  ListProjectsQuery,
+  ListProjectVersionsQuery,
+  SaveProjectInput,
   UpdateChecklistItemInput,
   UpdateProjectInput,
   UpdateRequirementInput,
@@ -13,15 +17,20 @@ import type {
 import { projectService } from '../services/project.service';
 
 export async function listProjects(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
-  const projects = await projectService.listProjects(supabase);
-  res.status(200).json({ success: true, data: projects });
+  const { supabase, userId } = getAuthContext(req);
+  const query = req.validated?.query as ListProjectsQuery;
+  const result = await projectService.listProjects(supabase, userId, query);
+  res.status(200).json({
+    success: true,
+    data: result.items,
+    meta: result.meta,
+  });
 }
 
 export async function getProjectById(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
+  const { supabase, userId } = getAuthContext(req);
   const { projectId } = req.validated?.params as { projectId: string };
-  const project = await projectService.getProjectById(supabase, projectId);
+  const project = await projectService.getProjectById(supabase, userId, projectId);
   res.status(200).json({ success: true, data: project });
 }
 
@@ -32,12 +41,68 @@ export async function createProject(req: Request, res: Response): Promise<void> 
   res.status(201).json({ success: true, data: project });
 }
 
+export async function saveProject(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const body = req.validated?.body as SaveProjectInput;
+  const headerIdempotencyKey =
+    typeof req.headers['idempotency-key'] === 'string' &&
+    req.headers['idempotency-key'].trim().length >= 4
+      ? req.headers['idempotency-key'].trim()
+      : undefined;
+
+  const result = await projectService.saveProject(supabase, userId, {
+    ...body,
+    idempotencyKey: body.idempotencyKey ?? headerIdempotencyKey,
+  });
+
+  res.status(result.deduplicated ? 200 : 201).json({
+    success: true,
+    data: result,
+  });
+}
+
 export async function updateProject(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
+  const { supabase, userId } = getAuthContext(req);
   const { projectId } = req.validated?.params as { projectId: string };
   const input = req.validated?.body as UpdateProjectInput;
-  const project = await projectService.updateProject(supabase, projectId, input);
+  const project = await projectService.updateProject(supabase, userId, projectId, input);
   res.status(200).json({ success: true, data: project });
+}
+
+export async function deleteProject(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const { projectId } = req.validated?.params as { projectId: string };
+  const result = await projectService.deleteProject(supabase, userId, projectId);
+  res.status(200).json({ success: true, data: result });
+}
+
+export async function listProjectVersions(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const { projectId } = req.validated?.params as { projectId: string };
+  const query = req.validated?.query as ListProjectVersionsQuery;
+  const result = await projectService.listProjectVersions(supabase, userId, projectId, query);
+  res.status(200).json({
+    success: true,
+    data: result.items,
+    meta: result.meta,
+  });
+}
+
+export async function getProjectVersion(req: Request, res: Response): Promise<void> {
+  const { supabase, userId } = getAuthContext(req);
+  const { projectId, version } = req.validated?.params as {
+    projectId: string;
+    version: string;
+  };
+  const query = req.validated?.query as GetProjectVersionQuery | undefined;
+  const snapshot = await projectService.getProjectVersion(
+    supabase,
+    userId,
+    projectId,
+    version,
+    query
+  );
+  res.status(200).json({ success: true, data: snapshot });
 }
 
 export async function addRequirement(req: Request, res: Response): Promise<void> {
