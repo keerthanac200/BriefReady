@@ -1,4 +1,5 @@
 import type { ValidatedAnalyzeBriefInput } from "../schemas/inputSchema";
+import { escapeXmlTags } from "../utils/promptSanitizer";
 
 /**
  * Builds the XML-delimited user prompt passed to Gemini for requirement analysis.
@@ -37,6 +38,30 @@ export function buildAnalyzePrompt(input: ValidatedAnalyzeBriefInput): string {
     }
   }
 
+  if (input.inputSource === "voice_transcript") {
+    const voiceDetails: string[] = [
+      "Input Source: Spoken voice transcript (converted via speech-to-text).",
+      "Handling Guidance: Spoken English may include informal phrasing, filler words, run-on sentences, or self-corrections. Extract concrete requirements accurately, mark ambiguous spoken ideas as unclear, detect missing project details, and never invent unstated specs.",
+    ];
+    if (input.voiceMetadata?.wasTranscriptEdited !== undefined) {
+      voiceDetails.push(
+        `User Reviewed & Edited Transcript: ${input.voiceMetadata.wasTranscriptEdited ? "Yes" : "No"}`
+      );
+    }
+    if (input.voiceMetadata?.language) {
+      voiceDetails.push(
+        `Transcript Language: ${escapeXmlTags(input.voiceMetadata.language)}`
+      );
+    }
+    sections.push(
+      `<input_source>\n${voiceDetails.join("\n")}\n</input_source>`
+    );
+  } else if (input.inputSource === "cleaned_chat") {
+    sections.push(
+      `<input_source>\nInput Source: Pre-cleaned conversation summary extracted from client chat.\n</input_source>`
+    );
+  }
+
   sections.push(
     `<client_request>\n${escapeXmlTags(input.rawRequest)}\n</client_request>`
   );
@@ -58,27 +83,4 @@ export function buildAnalyzePrompt(input: ValidatedAnalyzeBriefInput): string {
   return sections.join("\n\n");
 }
 
-/**
- * Builds a single-retry repair prompt if Gemini's initial structured response failed Zod validation.
- */
-export function buildSchemaRepairPrompt(
-  originalUserPrompt: string,
-  validationErrors: string
-): string {
-  return `${originalUserPrompt}
-
-PREVIOUS OUTPUT FAILED VALIDATION. Fix all schema issues listed below and return valid JSON matching the schema:
-<validation_errors>
-${validationErrors}
-</validation_errors>`;
-}
-
-/**
- * Neutralizes closing XML delimiter tags inside untrusted user text to prevent tag breakout.
- */
-function escapeXmlTags(text: string): string {
-  return text.replace(
-    /<\/?(client_request|project_context|clarification_answers|validation_errors)>/gi,
-    (match) => match.replace("<", "&lt;").replace(">", "&gt;")
-  );
-}
+export { buildSchemaRepairPrompt } from "../utils/serviceHelpers";

@@ -2,9 +2,12 @@ import { ApiError } from "@google/genai";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildAnalysisResponseJsonSchema,
+  buildGeminiResponseJsonSchema,
   GeminiClient,
   type GenAIModelsAdapter,
 } from "../src/client/geminiClient";
+import { ModelMessyChatExtractionSchema } from "../src/schemas/messyChatSchema";
+import { ModelBriefComparisonSchema } from "../src/schemas/versionComparisonSchema";
 import type { ResolvedGeminiConfig } from "../src/config/geminiConfig";
 import {
   AIConfigurationError,
@@ -35,6 +38,16 @@ describe("buildAnalysisResponseJsonSchema", () => {
     expect(schema.$schema).toBeUndefined();
     expect(serialized).not.toContain('"minLength"');
     expect(serialized).not.toContain('"maxLength"');
+  });
+
+  it("builds Gemini-compatible JSON schemas for Round 3 Messy Chat and Version Comparison workflows", () => {
+    const chatSchema = buildGeminiResponseJsonSchema(ModelMessyChatExtractionSchema);
+    const cmpSchema = buildGeminiResponseJsonSchema(ModelBriefComparisonSchema);
+
+    expect(chatSchema.type).toBe("object");
+    expect(cmpSchema.type).toBe("object");
+    expect(JSON.stringify(chatSchema)).not.toContain('"minLength"');
+    expect(JSON.stringify(cmpSchema)).not.toContain('"minLength"');
   });
 });
 
@@ -242,5 +255,33 @@ describe("GeminiClient", () => {
     expect(caught).toBeInstanceOf(AIProviderError);
     expect((caught as Error).message).not.toContain(BASE_CONFIG.apiKey);
     expect((caught as Error).message).toContain("[REDACTED_API_KEY]");
+  });
+
+  it("forwards custom responseJsonSchema when specified for Round 3 workflows", async () => {
+    const customSchema = buildGeminiResponseJsonSchema(ModelMessyChatExtractionSchema);
+    const adapter: GenAIModelsAdapter = {
+      generateContent: vi.fn(async () => ({
+        text: JSON.stringify({ ok: true }),
+      })),
+    };
+
+    const client = new GeminiClient(BASE_CONFIG, {
+      modelsAdapter: adapter,
+      sleepFn: noSleep,
+    });
+
+    await client.generateStructuredAnalysis({
+      systemPrompt: "system",
+      userPrompt: "user",
+      responseJsonSchema: customSchema,
+    });
+
+    expect(adapter.generateContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          responseJsonSchema: customSchema,
+        }),
+      })
+    );
   });
 });

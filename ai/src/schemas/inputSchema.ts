@@ -20,6 +20,21 @@ export const ClarificationAnswerSchema = z.object({
 });
 
 /**
+ * Optional voice transcription metadata when rawRequest originates from speech-to-text.
+ */
+export const VoiceMetadataSchema = z.object({
+  wasTranscriptEdited: z.boolean().optional(),
+  language: z.string().trim().min(2).max(20).optional(),
+  durationSeconds: z.number().nonnegative().max(7200).optional(),
+});
+
+export const BriefInputSourceSchema = z.enum([
+  "text",
+  "voice_transcript",
+  "cleaned_chat",
+]);
+
+/**
  * Validated input schema accepted by BriefAnalysisService.analyze().
  */
 export const AnalyzeBriefInputSchema = z.object({
@@ -30,6 +45,8 @@ export const AnalyzeBriefInputSchema = z.object({
     .max(15000, "Client request must not exceed 15,000 characters."),
   projectContext: ProjectContextSchema.optional(),
   clarificationAnswers: z.array(ClarificationAnswerSchema).max(50).optional(),
+  inputSource: BriefInputSourceSchema.optional(),
+  voiceMetadata: VoiceMetadataSchema.optional(),
 });
 
 export type ValidatedAnalyzeBriefInput = z.infer<typeof AnalyzeBriefInputSchema>;
