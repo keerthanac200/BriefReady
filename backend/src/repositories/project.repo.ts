@@ -15,7 +15,13 @@ import type {
 } from '../schemas/project.schema';
 import type { UpdateBriefInput } from '../schemas/brief.schema';
 import { AppError } from '../utils/app-error';
-import { normalizeStructuredAnalysis } from '../utils/brief-normalizer';
+import {
+  normalizeStructuredAnalysis,
+  type LegacyBriefRow,
+  type LegacyChecklistRow,
+  type LegacyRequirementRow,
+  type LegacyTaskRow,
+} from '../utils/brief-normalizer';
 import { computeRequestHash, escapeLikePattern } from '../utils/hash';
 import { briefRepository } from './brief.repo';
 import { mapSupabaseError, unwrapSingle } from './supabase-error';
@@ -42,6 +48,21 @@ interface ProjectListRow {
   created_at: string;
   updated_at: string;
   briefs?: BriefMetadataRow[];
+}
+
+function formatDetailedBrief<
+  T extends LegacyBriefRow & { id: string; raw_request: string },
+>(
+  brief: T,
+  requirements: LegacyRequirementRow[],
+  tasks: LegacyTaskRow[],
+  checklist: LegacyChecklistRow[]
+) {
+  return {
+    ...brief,
+    rawRequest: brief.raw_request,
+    structuredAnalysis: normalizeStructuredAnalysis(brief, requirements, tasks, checklist),
+  };
 }
 
 export class ProjectRepository {
@@ -198,16 +219,7 @@ export class ProjectRepository {
       checklist,
       versionCount: versionsCountRes.count ?? briefs.length,
       latestBrief: primaryBrief
-        ? {
-            ...primaryBrief,
-            rawRequest: primaryBrief.raw_request,
-            structuredAnalysis: normalizeStructuredAnalysis(
-              primaryBrief,
-              primaryReqs,
-              primaryTasks,
-              primaryChecklist
-            ),
-          }
+        ? formatDetailedBrief(primaryBrief, primaryReqs, primaryTasks, primaryChecklist)
         : null,
     };
   }
@@ -272,9 +284,44 @@ export class ProjectRepository {
           deduplicated?: boolean;
         };
         const project = await this.getProjectById(supabase, ownerId, result.projectId);
+        let savedBrief = project.latestBrief;
+
+        if (result.briefId) {
+          const matchedBrief = project.briefs.find((b: { id: string }) => b.id === result.briefId);
+          if (matchedBrief) {
+            const matchedReqs = project.requirements.filter(
+              (r: { brief_id?: string | null }) => !r.brief_id || r.brief_id === matchedBrief.id
+            );
+            const matchedTasks = project.tasks.filter(
+              (t: { brief_id?: string | null }) => !t.brief_id || t.brief_id === matchedBrief.id
+            );
+            const matchedChecklist = project.checklist.filter(
+              (c: { brief_id?: string | null }) => !c.brief_id || c.brief_id === matchedBrief.id
+            );
+            savedBrief = formatDetailedBrief(
+              matchedBrief,
+              matchedReqs,
+              matchedTasks,
+              matchedChecklist
+            );
+          } else {
+            const fetchedBrief = await briefRepository.getBriefById(
+              supabase,
+              result.briefId,
+              ownerId
+            );
+            savedBrief = formatDetailedBrief(
+              fetchedBrief,
+              fetchedBrief.requirements,
+              fetchedBrief.deliverables,
+              fetchedBrief.checklist
+            );
+          }
+        }
+
         return {
           project,
-          brief: project.latestBrief,
+          brief: savedBrief,
           deduplicated: Boolean(result.deduplicated),
         };
       }

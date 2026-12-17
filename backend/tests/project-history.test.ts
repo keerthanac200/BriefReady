@@ -43,6 +43,7 @@ import {
   updateProjectBodySchema,
 } from '../src/schemas/project.schema';
 import { createRateLimiter } from '../src/middlewares/rate-limit.middleware';
+import { projectRepository } from '../src/repositories/project.repo';
 import { briefService } from '../src/services/brief.service';
 import type { AiAnalysisResult } from '../src/types/ai-contract.types';
 import {
@@ -917,6 +918,106 @@ describe('Round 3 Feature 1: Project Saving, History, Versioning & Deletion', ()
     } finally {
       await new Promise<void>((resolve) => limitedServer.close(() => resolve()));
     }
+  });
+
+  it('returns the newly created briefId (not an existing v2 latestBrief) when attaching a new brief via RPC', async () => {
+    const projectId = '55555555-5555-4555-8555-555555555555';
+    const existingV2BriefId = '66666666-6666-4666-8666-666666666666';
+    const newV1BriefId = '77777777-7777-4777-8777-777777777777';
+    const now = new Date().toISOString();
+
+    db.projects.push({
+      id: projectId,
+      owner_id: USER_A,
+      name: 'Multi-Brief Project',
+      client_name: 'Acme Corp',
+      description: null,
+      project_type: 'SaaS',
+      status: 'active',
+      created_at: now,
+      updated_at: now,
+    });
+    db.briefs.push({
+      id: existingV2BriefId,
+      project_id: projectId,
+      owner_id: USER_A,
+      raw_request: 'Existing v2 brief raw request with sufficient length.',
+      title: 'Existing Brief at Version 2',
+      summary: 'Existing v2 brief summary for comparison.',
+      problem_statement: 'Existing v2 problem statement.',
+      target_audience: null,
+      goals: [],
+      scope: { inScope: [], outOfScope: [] },
+      assumptions: [],
+      open_questions: [],
+      risks: [],
+      structured_analysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Existing Brief at Version 2',
+      },
+      approval_status: 'draft',
+      version: 2,
+      created_at: now,
+      updated_at: now,
+    });
+
+    const baseClient = createMockSupabaseClient(db, USER_A) as any;
+    const rpcClient = {
+      from: baseClient.from.bind(baseClient),
+      rpc: async (fnName: string, params: Record<string, any>) => {
+        assert.equal(fnName, 'save_project_with_brief');
+        assert.equal(params.p_project_id, projectId);
+        db.briefs.push({
+          id: newV1BriefId,
+          project_id: projectId,
+          owner_id: USER_A,
+          raw_request: params.p_raw_request,
+          title: params.p_structured_analysis.title,
+          summary: params.p_structured_analysis.summary,
+          problem_statement: params.p_structured_analysis.problemStatement,
+          target_audience: params.p_structured_analysis.targetAudience ?? null,
+          goals: params.p_structured_analysis.goals ?? [],
+          scope: params.p_structured_analysis.scope ?? { inScope: [], outOfScope: [] },
+          assumptions: params.p_structured_analysis.assumptions ?? [],
+          open_questions: params.p_structured_analysis.openQuestions ?? [],
+          risks: params.p_structured_analysis.risks ?? [],
+          structured_analysis: params.p_structured_analysis,
+          approval_status: 'draft',
+          version: 1,
+          created_at: new Date(Date.now() + 1000).toISOString(),
+          updated_at: new Date(Date.now() + 1000).toISOString(),
+        });
+        return {
+          data: {
+            projectId,
+            briefId: newV1BriefId,
+            deduplicated: false,
+          },
+          error: null,
+        };
+      },
+    } as any;
+
+    const newAnalysis = {
+      ...SAMPLE_ANALYSIS,
+      title: 'Newly Attached Brief v1',
+    };
+
+    const result = await projectRepository.saveProjectWithBrief(rpcClient, USER_A, {
+      projectId,
+      projectTitle: 'Multi-Brief Project',
+      rawRequest: 'Attach a brand new mobile companion brief to the existing v2 project.',
+      structuredAnalysis: newAnalysis,
+      allowDuplicate: true,
+    });
+
+    assert.equal(result.deduplicated, false);
+    assert.equal(result.project.latestBrief?.id, existingV2BriefId);
+    assert.equal(result.brief?.id, newV1BriefId);
+    assert.notEqual(result.brief?.id, existingV2BriefId);
+    assert.equal(result.brief?.version, 1);
+    assert.equal(result.brief?.title, 'Newly Attached Brief v1');
+    assert.equal(result.brief?.structuredAnalysis.title, 'Newly Attached Brief v1');
   });
 });
 
