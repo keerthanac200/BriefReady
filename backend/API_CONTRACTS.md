@@ -89,8 +89,8 @@ All responses follow the standard envelope:
       }
     }
     ```
-  - When `save: true`: returns `analysis`, `intelligence` (if active), `saved: true`, `projectId`, `briefId`, `brief` (and `deduplicated: true` if matched by `idempotencyKey`).
-- **Error Responses**: `400 VALIDATION_ERROR` / `400 AI_INPUT_VALIDATION_ERROR`, `401 UNAUTHORIZED`, `404 RESOURCE_NOT_FOUND`, `409 DUPLICATE_RESOURCE` (if `allowDuplicate: false`), `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`, `502 INVALID_AI_RESPONSE`, `503 AI_SERVICE_NOT_CONNECTED`, `504 AI_SERVICE_TIMEOUT`.
+  - When `save: true`: returns `analysis`, `intelligence` (if active on non-deduplicated run), `saved: true`, `projectId`, `briefId`, `brief` (and `deduplicated: true` if matched by `idempotencyKey`; note that on an `idempotencyKey` hit, `analysis` is normalized from the saved brief without `modelMetadata`, `intelligence` is omitted, and `brief` includes child arrays directly).
+- **Error Responses**: `400 VALIDATION_ERROR` / `400 INVALID_INPUT` (from `@briefready/ai`), `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`, `409 DUPLICATE_RESOURCE` (if `allowDuplicate: false`), `429 RATE_LIMIT_EXCEEDED` / `429 RATE_LIMITED` (or `429 AI_RATE_LIMITED` under HTTP fallback), `500 MISSING_CONFIG` / `500 UNSAFE_ENVIRONMENT`, `502 INVALID_AI_RESPONSE` / `502 SCHEMA_VALIDATION_FAILED` / `502 PROVIDER_ERROR` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED`, `504 TIMEOUT` / `504 AI_SERVICE_TIMEOUT`.
 
 ### 0.3 Round 2 Brief, Project Sub-Resource & Approval Routes (Preserved)
 - `GET /api/briefs?projectId=&limit=20&offset=0` (`requireAuth`)
@@ -191,8 +191,10 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
 - **Error Responses**:
   - `401 UNAUTHORIZED` – missing/invalid bearer token.
   - `400 VALIDATION_ERROR` – invalid field lengths or types.
+  - `403 FORBIDDEN` – RLS or table privilege violation.
   - `404 RESOURCE_NOT_FOUND` – `projectId` does not exist or belongs to another user.
-  - `409 DUPLICATE_RESOURCE` – identical project title/request already saved (`details: { existingProjectId, existingBriefId }`).
+  - `409 DUPLICATE_RESOURCE` – identical project title/request already saved (or same raw request on `projectId` when `allowDuplicate: false`; `details: { existingProjectId, existingBriefId }`).
+- **Multi-brief Note**: When attaching a new brief via `projectId`, `data.brief` always returns the newly created brief (matched by `briefId`), whereas `data.project.latestBrief` follows `GET /api/projects/:projectId` ordering (`version DESC`).
 
 ---
 
@@ -244,6 +246,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   }
   ```
 - **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`.
+- **Multi-brief Note**: For projects with multiple briefs, `latestBrief` selects the brief with the highest `version` (`version DESC, updated_at DESC`), rather than the most recently created brief.
 
 ---
 
@@ -253,6 +256,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
 - **Path Params**: `projectId` (UUID)
 - **Response (`200 OK`)**: Returns project metadata, `briefs`, `requirements`, `tasks`, `checklist`, `versionCount`, and `latestBrief` (containing `rawRequest` and normalized camelCase `structuredAnalysis`).
 - **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND` (if missing or owned by another user).
+- **Multi-brief Note**: `latestBrief` is selected by `version DESC, created_at DESC` (not newest `created_at` alone).
 
 ---
 
@@ -288,7 +292,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
     }
   }
   ```
-- **Behavior**: Executes atomically with optimistic locking (`expectedVersion` / current version). Updates `projects` metadata and `updated_at`. If `rawRequest`, `structuredAnalysis`, or `brief` is provided, increments the project's latest brief `version` and persists an immutable snapshot in `brief_versions`.
+- **Behavior**: Executes atomically with optimistic locking (`expectedVersion` / current version). Updates `projects` metadata and `updated_at`. If `rawRequest`, `structuredAnalysis`, or `brief` is provided, targets the brief with the highest `version` (`version DESC, created_at DESC`), increments its `version`, and persists an immutable snapshot in `brief_versions`. On multi-brief projects, use `PATCH /api/briefs/:briefId` to target a specific brief.
 - **Response (`200 OK`)**: Full updated project object (same shape as `GET /api/projects/:projectId`).
 - **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT`.
 
@@ -301,6 +305,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
 - **Get specific project version snapshot**: `GET /api/projects/:projectId/versions/:version?briefId=<optional-uuid>`
   - `:version` accepts either positive 32-bit integer version number (`1..2147483647`) or version row UUID.
   - **Response (`200 OK`)**: Full version record including `raw_request`, `structured_analysis`, and `snapshot`.
+  - **Multi-brief Note**: When `briefId` is omitted and `:version` is an integer on a multi-brief project, the newest snapshot matching `version = N` (`created_at DESC`) is returned.
 - **Brief-centric aliases**:
   - `GET /api/briefs/:briefId/versions`
   - `GET /api/briefs/:briefId/versions/:version`
@@ -317,7 +322,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
       "briefId": "Optional UUID (accepted on /api/projects/:projectId/versions/compare)"
     }
     ```
-    - `previousVersion` and `currentVersion` accept positive 32-bit integers (`1..2147483647`), numeric strings, or version row UUIDs, and must refer to two distinct versions of the same brief.
+    - `previousVersion` and `currentVersion` accept positive 32-bit integers (`1..2147483647`), numeric strings, or version row UUIDs, and must refer to two distinct versions of the same brief. On `/api/projects/:projectId/versions/compare`, omitting `briefId` with integer versions resolves each version independently (`created_at DESC`), so pass `briefId` or version UUIDs on multi-brief projects. Explicit cross-brief UUIDs return `400 VALIDATION_ERROR` on `/projects/:projectId/versions/compare` and `404 RESOURCE_NOT_FOUND` on `/briefs/:briefId/versions/compare`.
   - **Response (`200 OK`)**:
     ```json
     {
@@ -373,7 +378,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
     }
     ```
   - **Notes**: If both versions normalize to identical content, `@briefready/ai` short-circuits deterministically (`shortCircuitedNoDiff: true`, `hasChanges: false`) without invoking Gemini. Both legacy Round 2 backfilled `brief_versions` rows (`structured_analysis: null`) and modern Round 3 snapshots are supported without silent text truncation.
-- **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT` (on `PATCH` conflict), `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`, `502 INVALID_AI_RESPONSE` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED`, `504 AI_SERVICE_TIMEOUT`.
+- **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT` (on `PATCH` conflict), `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`, `502 INVALID_AI_RESPONSE` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED` / `503 AI_CONFIGURATION_ERROR`, `504 AI_SERVICE_TIMEOUT`.
 
 ---
 
@@ -393,6 +398,13 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   }
   ```
 - **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND` (blocks deleting another user's project).
+
+### 1.7 Known Limitations
+- **Multi-brief `latestBrief` selection**: When a project has multiple briefs, `GET /api/projects`, `GET /api/projects/:projectId`, and `PATCH /api/projects/:projectId` select `latestBrief` (and target brief updates) by highest `version` (`version DESC`), so an older `v2` brief outranks a newer `v1` brief. Use `PATCH /api/briefs/:briefId` to update a specific brief.
+- **Multi-brief integer version ambiguity in comparison**: Calling `POST /api/projects/:projectId/versions/compare` with integer `previousVersion`/`currentVersion` and no `briefId` resolves each version independently (`created_at DESC`) and can fail same-brief validation (`400 VALIDATION_ERROR`) when briefs have different version counts. Supply `briefId` or version-row UUIDs.
+- **Idempotency replay shape on `POST /api/briefs/analyze` (`save: true`)**: When `idempotencyKey` matches a previously saved brief, `data.analysis` is returned via `normalizeStructuredAnalysis` (without `modelMetadata`), `data.intelligence` is omitted, and `data.brief` uses the `GET /api/briefs/:briefId` shape rather than the `saveProjectWithBrief` `formatDetailedBrief` shape.
+- **Gemini version comparison latency**: `AI_TIMEOUT_MS` applies per Gemini SDK attempt alongside bounded retries in `@briefready/ai`, so total latency for a retried comparison can exceed `AI_TIMEOUT_MS`.
+- **Voice transcription live speech coverage**: Server-side `POST /api/voice/transcribe` has been verified with unit mocks and synthetic audio (`422 TRANSCRIPTION_EMPTY`), while live Gemini transcription of real spoken-speech audio remains unverified.
 
 ---
 
@@ -517,11 +529,14 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
        "mimeType": "audio/webm",
        "mode": "smart",
        "languageCodes": ["en-US"],
-       "durationSeconds": 45
+       "durationSeconds": 45,
+       "fileName": "Optional original filename",
+       "sourceText": "Optional existing text (max 65536 chars) for Smart voice editing"
      }
      ```
 - **Supported Audio Formats**:
-  - `audio/wav` (`audio/wave`, `audio/x-wav`), `audio/mp3`, `audio/mpeg`, `audio/webm` (`audio/webm;codecs=opus`), `audio/ogg` (`audio/ogg;codecs=opus`), `audio/m4a` (`audio/x-m4a`, `audio/mp4`), `audio/aac`, `audio/flac`, `audio/opus`, `audio/aiff`, `audio/l16`, `audio/alaw`, `audio/mulaw`.
+  - `audio/wav` (`audio/wave`, `audio/x-wav`), `audio/mp3`, `audio/mpeg`, `audio/webm` (`video/webm`, `audio/webm;codecs=opus`), `audio/ogg` (`application/ogg`, `audio/ogg;codecs=opus`), `audio/m4a` (`audio/x-m4a`, `audio/mp4`), `audio/aac`, `audio/flac`, `audio/opus`, `audio/aiff`, `audio/l16`, `audio/alaw`, `audio/mulaw`.
+  - Minimum audio size: 16 bytes.
 - **Response (`200 OK`)**:
   ```json
   {
@@ -550,12 +565,13 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   }
   ```
 - **Error Responses**:
-  - `400 MISSING_AUDIO_FILE` / `400 EMPTY_AUDIO_FILE` / `400 INVALID_AUDIO_DATA` / `400 VALIDATION_ERROR`
+  - `400 MISSING_AUDIO_FILE` / `400 EMPTY_AUDIO_FILE` / `400 INVALID_AUDIO_DATA` / `400 UPLOAD_ERROR` / `400 VALIDATION_ERROR`
   - `401 UNAUTHORIZED` (invalid Bearer token if provided)
-  - `413 AUDIO_FILE_TOO_LARGE` (file exceeds configured limit)
+  - `413 AUDIO_FILE_TOO_LARGE` / `413 PAYLOAD_TOO_LARGE` (file or JSON payload exceeds configured limit)
   - `415 UNSUPPORTED_AUDIO_FORMAT` (e.g., PDF, image, video, text)
   - `422 TRANSCRIPTION_EMPTY` (no speech detected) / `422 TRANSCRIPTION_FAILED` (corrupt or undecodable audio)
   - `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`
+  - `502 AI_SERVICE_ERROR`
   - `503 VOICE_TRANSCRIPTION_NOT_CONFIGURED` / `503 AI_CONFIGURATION_ERROR`
   - `504 AI_SERVICE_TIMEOUT`
 
