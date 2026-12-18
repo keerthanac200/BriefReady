@@ -4,6 +4,7 @@ import {
   priorityLevelSchema,
   requirementCategorySchema,
   structuredBriefPayloadSchema,
+  structuredBriefUpdatePayloadSchema,
   updateBriefBodySchema,
   versionIdentifierSchema,
 } from './brief.schema';
@@ -87,7 +88,7 @@ export const updateProjectBodySchema = z
     status: projectStatusSchema.optional(),
     expectedVersion: z.number().int().min(1).max(2147483647).optional(),
     rawRequest: z.string().trim().min(10).max(25000).optional(),
-    structuredAnalysis: structuredBriefPayloadSchema.optional(),
+    structuredAnalysis: structuredBriefUpdatePayloadSchema.optional(),
     brief: updateBriefBodySchema.optional(),
     changeSummary: z.string().trim().min(1).max(300).optional(),
   })

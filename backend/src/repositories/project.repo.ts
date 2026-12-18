@@ -543,14 +543,30 @@ export class ProjectRepository {
                 ...(input.structuredAnalysis.targetAudience !== undefined
                   ? { targetAudience: input.structuredAnalysis.targetAudience }
                   : {}),
-                goals: input.structuredAnalysis.goals,
-                scope: input.structuredAnalysis.scope,
-                assumptions: input.structuredAnalysis.assumptions,
-                openQuestions: input.structuredAnalysis.openQuestions,
-                risks: input.structuredAnalysis.risks,
-                requirements: input.structuredAnalysis.requirements,
-                deliverables: input.structuredAnalysis.deliverables,
-                checklist: input.structuredAnalysis.checklist,
+                ...(input.structuredAnalysis.goals !== undefined
+                  ? { goals: input.structuredAnalysis.goals }
+                  : {}),
+                ...(input.structuredAnalysis.scope !== undefined
+                  ? { scope: input.structuredAnalysis.scope }
+                  : {}),
+                ...(input.structuredAnalysis.assumptions !== undefined
+                  ? { assumptions: input.structuredAnalysis.assumptions }
+                  : {}),
+                ...(input.structuredAnalysis.openQuestions !== undefined
+                  ? { openQuestions: input.structuredAnalysis.openQuestions }
+                  : {}),
+                ...(input.structuredAnalysis.risks !== undefined
+                  ? { risks: input.structuredAnalysis.risks }
+                  : {}),
+                ...(input.structuredAnalysis.requirements !== undefined
+                  ? { requirements: input.structuredAnalysis.requirements }
+                  : {}),
+                ...(input.structuredAnalysis.deliverables !== undefined
+                  ? { deliverables: input.structuredAnalysis.deliverables }
+                  : {}),
+                ...(input.structuredAnalysis.checklist !== undefined
+                  ? { checklist: input.structuredAnalysis.checklist }
+                  : {}),
               }
             : {}),
           changeSummary:
@@ -564,7 +580,22 @@ export class ProjectRepository {
         await briefRepository.createBriefWithChildren(supabase, userId, {
           projectId,
           rawRequest: input.rawRequest,
-          structuredBrief: input.structuredAnalysis,
+          structuredBrief: {
+            title: input.structuredAnalysis.title,
+            summary: input.structuredAnalysis.summary,
+            problemStatement: input.structuredAnalysis.problemStatement,
+            ...(input.structuredAnalysis.targetAudience
+              ? { targetAudience: input.structuredAnalysis.targetAudience }
+              : {}),
+            goals: input.structuredAnalysis.goals ?? [],
+            scope: input.structuredAnalysis.scope ?? { inScope: [], outOfScope: [] },
+            requirements: input.structuredAnalysis.requirements ?? [],
+            deliverables: input.structuredAnalysis.deliverables ?? [],
+            checklist: input.structuredAnalysis.checklist ?? [],
+            assumptions: input.structuredAnalysis.assumptions ?? [],
+            openQuestions: input.structuredAnalysis.openQuestions ?? [],
+            risks: input.structuredAnalysis.risks ?? [],
+          },
           changeSummary: input.changeSummary ?? 'Initial saved brief',
         });
       } else {

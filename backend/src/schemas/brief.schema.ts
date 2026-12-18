@@ -40,6 +40,7 @@ export const extractedRequirementSchema = z.object({
 });
 
 export const extractedDeliverableSchema = z.object({
+  id: z.string().uuid('Deliverable id must be a valid UUID').optional(),
   title: z.string().trim().min(2).max(200),
   description: z.string().trim().min(2).max(2000),
   acceptanceCriteria: z.array(z.string().trim().min(1)).default([]),
@@ -47,10 +48,43 @@ export const extractedDeliverableSchema = z.object({
 });
 
 export const checklistItemSchema = z.object({
+  id: z.string().uuid('Checklist item id must be a valid UUID').optional(),
   label: z.string().trim().min(2).max(300),
   category: z.string().trim().max(100).optional(),
   isRequired: z.boolean().default(true),
 });
+
+function withUniqueItemIds<T extends z.ZodType<{ id?: string }>>(
+  itemSchema: T,
+  itemLabel: string
+) {
+  return z.array(itemSchema).superRefine((items, ctx) => {
+    const seenIds = new Set<string>();
+    items.forEach((item, index) => {
+      const normalizedId = item.id?.toLowerCase();
+      if (!normalizedId) return;
+      if (seenIds.has(normalizedId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'id'],
+          message: `Duplicate ${itemLabel} id '${item.id}' is not allowed`,
+        });
+        return;
+      }
+      seenIds.add(normalizedId);
+    });
+  });
+}
+
+export const deliverablesArraySchema = withUniqueItemIds(
+  extractedDeliverableSchema,
+  'deliverable'
+);
+
+export const checklistItemsArraySchema = withUniqueItemIds(
+  checklistItemSchema,
+  'checklist item'
+);
 
 export const structuredBriefPayloadSchema = z.object({
   title: z.string().trim().min(2).max(200),
@@ -63,8 +97,8 @@ export const structuredBriefPayloadSchema = z.object({
     outOfScope: z.array(z.string().trim().min(1)).default([]),
   }),
   requirements: z.array(extractedRequirementSchema).default([]),
-  deliverables: z.array(extractedDeliverableSchema).default([]),
-  checklist: z.array(checklistItemSchema).default([]),
+  deliverables: deliverablesArraySchema.default([]),
+  checklist: checklistItemsArraySchema.default([]),
   assumptions: z.array(z.string().trim().min(1)).default([]),
   openQuestions: z.array(z.string().trim().min(1)).default([]),
   risks: z
@@ -76,6 +110,31 @@ export const structuredBriefPayloadSchema = z.object({
       })
     )
     .default([]),
+});
+
+/**
+ * Partial-collection update variant of StructuredBriefPayload for PATCH endpoints.
+ * Omits `.default([])` on collections so omitted arrays remain `undefined` (unchanged)
+ * instead of silently instructing the repository to delete all existing items.
+ */
+export const structuredBriefUpdatePayloadSchema = z.object({
+  title: z.string().trim().min(2).max(200),
+  summary: z.string().trim().min(10).max(5000),
+  problemStatement: z.string().trim().min(5).max(5000),
+  targetAudience: z.string().trim().max(1000).nullable().optional(),
+  goals: z.array(z.string().trim().min(1)).optional(),
+  scope: z
+    .object({
+      inScope: z.array(z.string().trim().min(1)).default([]),
+      outOfScope: z.array(z.string().trim().min(1)).default([]),
+    })
+    .optional(),
+  requirements: z.array(extractedRequirementSchema).optional(),
+  deliverables: deliverablesArraySchema.optional(),
+  checklist: checklistItemsArraySchema.optional(),
+  assumptions: z.array(z.string().trim().min(1)).optional(),
+  openQuestions: z.array(z.string().trim().min(1)).optional(),
+  risks: structuredBriefPayloadSchema.shape.risks.optional(),
 });
 
 export const briefInputSourceSchema = z.enum(['text', 'voice_transcript', 'cleaned_chat']);
@@ -148,8 +207,8 @@ export const updateBriefBodySchema = z
     openQuestions: z.array(z.string().trim().min(1)).optional(),
     risks: structuredBriefPayloadSchema.shape.risks.optional(),
     requirements: z.array(extractedRequirementSchema).optional(),
-    deliverables: z.array(extractedDeliverableSchema).optional(),
-    checklist: z.array(checklistItemSchema).optional(),
+    deliverables: deliverablesArraySchema.optional(),
+    checklist: checklistItemsArraySchema.optional(),
     changeSummary: z.string().trim().min(1).max(300).optional(),
   })
   .refine(

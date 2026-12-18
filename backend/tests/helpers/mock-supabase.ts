@@ -97,6 +97,12 @@ export function createMockSupabaseClient(db: MockDatabase, authUserId: string): 
       return this;
     }
 
+    in(col: string, values: unknown[]) {
+      const valueSet = new Set(values);
+      this.filters.push((row) => valueSet.has(row[col]));
+      return this;
+    }
+
     ilike(col: string, pattern: string) {
       const regex = likeToRegex(pattern);
       this.filters.push((row) => typeof row[col] === 'string' && regex.test(row[col]));
@@ -196,12 +202,27 @@ export function createMockSupabaseClient(db: MockDatabase, authUserId: string): 
               };
             }
           }
+          const tableDefaults: Row =
+            this.tableName === 'tasks'
+              ? {
+                  acceptance_criteria: [],
+                  priority: 'medium',
+                  status: 'todo',
+                  due_date: null,
+                }
+              : this.tableName === 'checklist_items'
+                ? {
+                    is_required: true,
+                    is_completed: false,
+                  }
+                : {};
           const newRow: Row = {
             id: randomUUID(),
             created_at: now,
             ...(this.tableName !== 'brief_versions' && this.tableName !== 'approval_logs'
               ? { updated_at: now }
               : {}),
+            ...tableDefaults,
             ...item,
           };
           table.push(newRow);

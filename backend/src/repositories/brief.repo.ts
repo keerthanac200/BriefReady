@@ -8,6 +8,12 @@ import type {
 } from '../schemas/brief.schema';
 import { AppError } from '../utils/app-error';
 import {
+  reconcileChecklistItems,
+  reconcileDeliverables,
+  type ReconcilableChecklistRow,
+  type ReconcilableTaskRow,
+} from '../utils/brief-item-reconciler';
+import {
   normalizeChecklistFromRows,
   normalizeDeliverablesFromTaskRows,
   normalizeRequirementsFromRows,
@@ -45,6 +51,67 @@ interface BriefRow {
   version: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface PersistedRequirementRow extends LegacyRequirementRow {
+  id: string;
+  project_id: string;
+  brief_id: string | null;
+  owner_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersistedTaskRow extends ReconcilableTaskRow {
+  id: string;
+  project_id: string;
+  brief_id: string | null;
+  owner_id: string;
+  description: string | null;
+  acceptance_criteria: string[];
+  priority: 'low' | 'medium' | 'high' | 'critical';
+  status: 'todo' | 'in_progress' | 'done' | 'blocked';
+  estimated_effort: string | null;
+  due_date: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersistedChecklistRow extends ReconcilableChecklistRow {
+  id: string;
+  project_id: string;
+  brief_id: string | null;
+  owner_id: string;
+  category: string | null;
+  is_required: boolean;
+  is_completed: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+function sortRowsByCreatedAtAndId<T extends { id: string; created_at?: string }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const aTime = a.created_at ?? '';
+    const bTime = b.created_at ?? '';
+    if (aTime !== bTime) {
+      return aTime < bTime ? -1 : 1;
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+function stripUnownedItemIds<T extends { id?: string }>(
+  items: readonly T[],
+  matchedByIdSet: ReadonlySet<string>
+): T[] {
+  return items.map((item) => {
+    const normalizedId = item.id?.trim().toLowerCase();
+    if (!normalizedId || matchedByIdSet.has(normalizedId)) {
+      return item;
+    }
+    const { id: _ignored, ...rest } = item;
+    return rest as T;
+  });
 }
 
 function buildVersionSnapshot(
@@ -115,22 +182,35 @@ export class BriefRepository {
 
     const verifiedBrief = unwrapSingle<BriefRow>(brief, error, 'Brief');
 
+    let requirementsQuery = supabase
+      .from('requirements')
+      .select('*')
+      .eq('brief_id', briefId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+    let tasksQuery = supabase
+      .from('tasks')
+      .select('*')
+      .eq('brief_id', briefId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+    let checklistQuery = supabase
+      .from('checklist_items')
+      .select('*')
+      .eq('brief_id', briefId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+
+    if (userId) {
+      requirementsQuery = requirementsQuery.eq('owner_id', userId);
+      tasksQuery = tasksQuery.eq('owner_id', userId);
+      checklistQuery = checklistQuery.eq('owner_id', userId);
+    }
+
     const [requirementsRes, tasksRes, checklistRes] = await Promise.all([
-      supabase
-        .from('requirements')
-        .select('*')
-        .eq('brief_id', briefId)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('tasks')
-        .select('*')
-        .eq('brief_id', briefId)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('checklist_items')
-        .select('*')
-        .eq('brief_id', briefId)
-        .order('created_at', { ascending: true }),
+      requirementsQuery,
+      tasksQuery,
+      checklistQuery,
     ]);
 
     if (requirementsRes.error) throw mapSupabaseError(requirementsRes.error, 'Requirements');
@@ -139,9 +219,9 @@ export class BriefRepository {
 
     return {
       ...verifiedBrief,
-      requirements: (requirementsRes.data ?? []) as Array<LegacyRequirementRow & Record<string, unknown>>,
-      deliverables: (tasksRes.data ?? []) as Array<LegacyTaskRow & Record<string, unknown>>,
-      checklist: (checklistRes.data ?? []) as Array<LegacyChecklistRow & Record<string, unknown>>,
+      requirements: (requirementsRes.data ?? []) as PersistedRequirementRow[],
+      deliverables: (tasksRes.data ?? []) as PersistedTaskRow[],
+      checklist: (checklistRes.data ?? []) as PersistedChecklistRow[],
     };
   }
 
@@ -343,6 +423,41 @@ export class BriefRepository {
       existingWithChildren.structured_analysis?.checklist ??
       normalizeChecklistFromRows(existingWithChildren.checklist);
 
+    const deliverablePlan =
+      input.deliverables !== undefined
+        ? reconcileDeliverables(existingWithChildren.deliverables, input.deliverables, {
+            briefId,
+            ownerId,
+          })
+        : null;
+    const checklistPlan =
+      input.checklist !== undefined
+        ? reconcileChecklistItems(existingWithChildren.checklist, input.checklist, {
+            briefId,
+            ownerId,
+          })
+        : null;
+
+    const matchedDeliverableIds = new Set(
+      deliverablePlan?.matched
+        .filter((pair) => pair.matchStrategy === 'id')
+        .map((pair) => pair.existing.id.toLowerCase()) ?? []
+    );
+    const matchedChecklistIds = new Set(
+      checklistPlan?.matched
+        .filter((pair) => pair.matchStrategy === 'id')
+        .map((pair) => pair.existing.id.toLowerCase()) ?? []
+    );
+
+    const sanitizedDeliverables =
+      input.deliverables !== undefined
+        ? stripUnownedItemIds(input.deliverables, matchedDeliverableIds)
+        : undefined;
+    const sanitizedChecklist =
+      input.checklist !== undefined
+        ? stripUnownedItemIds(input.checklist, matchedChecklistIds)
+        : undefined;
+
     const updatedStructuredAnalysis: StructuredBriefPayload = {
       ...(existingWithChildren.structured_analysis ?? {}),
       title: nextTitle,
@@ -355,8 +470,8 @@ export class BriefRepository {
       openQuestions: nextOpenQuestions,
       risks: nextRisks,
       requirements: input.requirements ?? existingNormalizedRequirements,
-      deliverables: input.deliverables ?? existingNormalizedDeliverables,
-      checklist: input.checklist ?? existingNormalizedChecklist,
+      deliverables: sanitizedDeliverables ?? existingNormalizedDeliverables,
+      checklist: sanitizedChecklist ?? existingNormalizedChecklist,
     };
 
     const rawRequestHash = computeRequestHash([nextRawRequest, nextTitle]);
@@ -382,9 +497,9 @@ export class BriefRepository {
         p_replace_requirements: input.requirements !== undefined,
         p_requirements: input.requirements ?? [],
         p_replace_deliverables: input.deliverables !== undefined,
-        p_deliverables: input.deliverables ?? [],
+        p_deliverables: sanitizedDeliverables ?? [],
         p_replace_checklist: input.checklist !== undefined,
-        p_checklist: input.checklist ?? [],
+        p_checklist: sanitizedChecklist ?? [],
         p_change_summary: input.changeSummary ?? 'Updated project brief',
       });
 
@@ -474,9 +589,9 @@ export class BriefRepository {
     }
     const updatedBrief = unwrapSingle<BriefRow>(data, error, 'Brief');
 
-    let nextRequirements: unknown[] = existingWithChildren.requirements;
-    let nextDeliverables: unknown[] = existingWithChildren.deliverables;
-    let nextChecklist: unknown[] = existingWithChildren.checklist;
+    let nextRequirements: PersistedRequirementRow[] = existingWithChildren.requirements;
+    let nextDeliverables: PersistedTaskRow[] = existingWithChildren.deliverables;
+    let nextChecklist: PersistedChecklistRow[] = existingWithChildren.checklist;
 
     try {
       if (input.requirements !== undefined) {
@@ -503,25 +618,56 @@ export class BriefRepository {
             )
             .select('*');
           if (insReqError) throw mapSupabaseError(insReqError, 'Requirements');
-          nextRequirements = insertedReqs ?? [];
+          nextRequirements = (insertedReqs ?? []) as PersistedRequirementRow[];
         } else {
           nextRequirements = [];
         }
       }
 
-      if (input.deliverables !== undefined) {
-        const { error: delTaskError } = await supabase
-          .from('tasks')
-          .delete()
-          .eq('brief_id', briefId)
-          .eq('owner_id', ownerId);
-        if (delTaskError) throw mapSupabaseError(delTaskError, 'Deliverables');
+      if (deliverablePlan) {
+        if (deliverablePlan.removed.length > 0) {
+          const removedTaskIds = deliverablePlan.removed.map((row) => row.id);
+          const { error: delTaskError } = await supabase
+            .from('tasks')
+            .delete()
+            .eq('brief_id', briefId)
+            .eq('owner_id', ownerId)
+            .in('id', removedTaskIds);
+          if (delTaskError) throw mapSupabaseError(delTaskError, 'Deliverables');
+        }
 
-        if (input.deliverables.length > 0) {
+        const updatedTasks: PersistedTaskRow[] =
+          deliverablePlan.matched.length > 0
+            ? await Promise.all(
+                deliverablePlan.matched.map(async ({ existing, incoming }) => {
+                  const { data: updatedRow, error: updTaskError } = await supabase
+                    .from('tasks')
+                    .update({
+                      title: incoming.title,
+                      description: incoming.description,
+                      acceptance_criteria: incoming.acceptanceCriteria,
+                      estimated_effort: incoming.estimatedEffort ?? null,
+                    })
+                    .eq('id', existing.id)
+                    .eq('brief_id', briefId)
+                    .eq('owner_id', ownerId)
+                    .select('*')
+                    .single();
+                  return unwrapSingle<PersistedTaskRow>(
+                    updatedRow,
+                    updTaskError,
+                    'Deliverable'
+                  );
+                })
+              )
+            : [];
+
+        let insertedTasksList: PersistedTaskRow[] = [];
+        if (deliverablePlan.added.length > 0) {
           const { data: insertedTasks, error: insTaskError } = await supabase
             .from('tasks')
             .insert(
-              input.deliverables.map((del) => ({
+              deliverablePlan.added.map((del) => ({
                 project_id: existingWithChildren.project_id,
                 brief_id: briefId,
                 owner_id: ownerId,
@@ -535,25 +681,58 @@ export class BriefRepository {
             )
             .select('*');
           if (insTaskError) throw mapSupabaseError(insTaskError, 'Deliverables');
-          nextDeliverables = insertedTasks ?? [];
-        } else {
-          nextDeliverables = [];
+          insertedTasksList = (insertedTasks ?? []) as PersistedTaskRow[];
         }
+
+        nextDeliverables = sortRowsByCreatedAtAndId([
+          ...updatedTasks,
+          ...insertedTasksList,
+        ]);
       }
 
-      if (input.checklist !== undefined) {
-        const { error: delChecklistError } = await supabase
-          .from('checklist_items')
-          .delete()
-          .eq('brief_id', briefId)
-          .eq('owner_id', ownerId);
-        if (delChecklistError) throw mapSupabaseError(delChecklistError, 'Checklist items');
+      if (checklistPlan) {
+        if (checklistPlan.removed.length > 0) {
+          const removedChecklistIds = checklistPlan.removed.map((row) => row.id);
+          const { error: delChecklistError } = await supabase
+            .from('checklist_items')
+            .delete()
+            .eq('brief_id', briefId)
+            .eq('owner_id', ownerId)
+            .in('id', removedChecklistIds);
+          if (delChecklistError) throw mapSupabaseError(delChecklistError, 'Checklist items');
+        }
 
-        if (input.checklist.length > 0) {
+        const updatedChecklist: PersistedChecklistRow[] =
+          checklistPlan.matched.length > 0
+            ? await Promise.all(
+                checklistPlan.matched.map(async ({ existing, incoming }) => {
+                  const { data: updatedRow, error: updChecklistError } = await supabase
+                    .from('checklist_items')
+                    .update({
+                      label: incoming.label,
+                      category: incoming.category ?? null,
+                      is_required: incoming.isRequired,
+                    })
+                    .eq('id', existing.id)
+                    .eq('brief_id', briefId)
+                    .eq('owner_id', ownerId)
+                    .select('*')
+                    .single();
+                  return unwrapSingle<PersistedChecklistRow>(
+                    updatedRow,
+                    updChecklistError,
+                    'Checklist item'
+                  );
+                })
+              )
+            : [];
+
+        let insertedChecklistList: PersistedChecklistRow[] = [];
+        if (checklistPlan.added.length > 0) {
           const { data: insertedChecklist, error: insChecklistError } = await supabase
             .from('checklist_items')
             .insert(
-              input.checklist.map((item) => ({
+              checklistPlan.added.map((item) => ({
                 project_id: existingWithChildren.project_id,
                 brief_id: briefId,
                 owner_id: ownerId,
@@ -564,10 +743,13 @@ export class BriefRepository {
             )
             .select('*');
           if (insChecklistError) throw mapSupabaseError(insChecklistError, 'Checklist items');
-          nextChecklist = insertedChecklist ?? [];
-        } else {
-          nextChecklist = [];
+          insertedChecklistList = (insertedChecklist ?? []) as PersistedChecklistRow[];
         }
+
+        nextChecklist = sortRowsByCreatedAtAndId([
+          ...updatedChecklist,
+          ...insertedChecklistList,
+        ]);
       }
 
       await this.recordVersionSnapshot(supabase, {
@@ -580,7 +762,8 @@ export class BriefRepository {
         checklist: nextChecklist,
       });
     } catch (err) {
-      // Revert brief row back to prior version if child updates or snapshot failed
+      // Best-effort revert of the brief scalar row; non-RPC JS fallback is not multi-statement
+      // atomic and intentionally avoids compensating child rewrites that could clobber concurrent progress edits.
       await supabase
         .from('briefs')
         .update({
@@ -599,7 +782,8 @@ export class BriefRepository {
           structured_analysis: existingWithChildren.structured_analysis ?? null,
         })
         .eq('id', briefId)
-        .eq('owner_id', ownerId);
+        .eq('owner_id', ownerId)
+        .eq('version', updatedBrief.version);
       throw err;
     }
 
