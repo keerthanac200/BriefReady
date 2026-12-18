@@ -159,33 +159,52 @@ export function EditSavedProjectModal({
 
     setValidationError(null);
 
-    const updatedAnalysis: AnalysisResult | undefined =
-      briefId && isBriefDirty && loadedAnalysis
-        ? {
-            ...loadedAnalysis,
-            brief: {
-              ...brief,
-              projectTitle: brief.projectTitle.trim(),
-              executiveSummary: brief.executiveSummary.trim(),
-              scopeOverview: brief.scopeOverview.trim(),
-              timelineAndBudget: brief.timelineAndBudget.trim(),
-              nextSteps: brief.nextSteps.trim(),
-            },
-          }
-        : undefined;
+    const hasBriefChanges = Boolean(briefId && isBriefDirty && loadedAnalysis);
+    if (!isMetadataDirty && !hasBriefChanges) {
+      onClose();
+      return;
+    }
+
+    const updatedAnalysis: AnalysisResult | undefined = hasBriefChanges && loadedAnalysis
+      ? {
+          ...loadedAnalysis,
+          brief: {
+            ...brief,
+            projectTitle: brief.projectTitle.trim(),
+            executiveSummary: brief.executiveSummary.trim(),
+            scopeOverview: brief.scopeOverview.trim(),
+            timelineAndBudget: brief.timelineAndBudget.trim(),
+            nextSteps: brief.nextSteps.trim(),
+          },
+        }
+      : undefined;
 
     const updated = await updateProjectInHistory({
       projectId: project.id,
-      name: trimmedName,
-      projectType: trimmedType || null,
-      clientName: trimmedClient || null,
-      description: description.trim() || null,
-      status,
-      expectedVersion: isBriefDirty ? expectedVersion : undefined,
-      changeSummary:
-        isBriefDirty && changeSummary.trim() ? changeSummary.trim() : undefined,
-      rawRequest: isBriefDirty ? updatedAnalysis?.originalRequest : undefined,
-      analysis: updatedAnalysis,
+      ...(isMetadataDirty
+        ? {
+            name: trimmedName,
+            projectType: trimmedType || null,
+            clientName: trimmedClient || null,
+            description: description.trim() || null,
+            status,
+          }
+        : {}),
+      ...(hasBriefChanges
+        ? {
+            briefId,
+            projectSummary: project,
+            expectedVersion,
+            changeSummary: changeSummary.trim() || undefined,
+            rawRequest: updatedAnalysis?.originalRequest,
+            analysis: updatedAnalysis,
+            replaceCollections: {
+              requirements: false,
+              deliverables: false,
+              checklist: false,
+            },
+          }
+        : {}),
     });
 
     if (updated) {

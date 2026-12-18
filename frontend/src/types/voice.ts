@@ -25,9 +25,19 @@ export interface VoiceTranscriptionPayload {
   sourceText?: string;
 }
 
+export type BriefInputSource = 'text' | 'voice_transcript' | 'cleaned_chat';
+
+export interface VoiceAnalysisMetadata {
+  wasTranscriptEdited?: boolean;
+  language?: string;
+  durationSeconds?: number;
+}
+
 export interface VoiceAnalysisPayloadTemplate {
   rawRequest: string;
   additionalContext?: string;
+  inputSource?: 'voice_transcript';
+  voiceMetadata?: VoiceAnalysisMetadata;
 }
 
 export interface VoiceTranscriptionResponse {

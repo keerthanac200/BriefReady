@@ -151,6 +151,29 @@ const SECTION_CONFIG: Array<{
   },
 ];
 
+const OPTIONAL_METADATA_RULES = [
+  { key: 'projectTitle', label: 'Project hint', maxLength: 160 },
+  { key: 'clientName', label: 'Client name', maxLength: 120 },
+  { key: 'projectType', label: 'Project type', maxLength: 80 },
+] as const;
+
+function validateOptionalMetadataHints(hints: {
+  projectTitle: string;
+  clientName: string;
+  projectType: string;
+}): string | null {
+  for (const rule of OPTIONAL_METADATA_RULES) {
+    const trimmed = hints[rule.key].trim();
+    if (trimmed.length === 1) {
+      return `${rule.label} must be at least 2 characters or left blank.`;
+    }
+    if (trimmed.length > rule.maxLength) {
+      return `${rule.label} cannot exceed ${rule.maxLength} characters.`;
+    }
+  }
+  return null;
+}
+
 function compileFallbackPrompt(result: CleanedChatResult): string {
   const sections: Array<{ heading: string; items: CleanedChatItem[] }> = [
     { heading: 'Project Requirements', items: result.projectRequirements },
@@ -246,6 +269,16 @@ export function ChatCleanerWorkspace() {
   async function handleCleanConversation() {
     setCleanError(null);
     setSendError(null);
+
+    const metadataError = validateOptionalMetadataHints({
+      projectTitle,
+      clientName,
+      projectType,
+    });
+    if (metadataError) {
+      setCleanError(metadataError);
+      return;
+    }
 
     if (trimmedConversationLength < MIN_CHAT_CONVERSATION_LENGTH) {
       setCleanError(
@@ -359,6 +392,16 @@ export function ChatCleanerWorkspace() {
     if (!trimmedBrief) return;
     setSendError(null);
 
+    const metadataError = validateOptionalMetadataHints({
+      projectTitle,
+      clientName,
+      projectType,
+    });
+    if (metadataError) {
+      setSendError(metadataError);
+      return;
+    }
+
     if (autoAnalyze && trimmedBrief.length < MIN_ANALYZE_REQUEST_LENGTH) {
       setSendError(
         `Cleaned brief must be at least ${MIN_ANALYZE_REQUEST_LENGTH} characters before running analysis.`
@@ -375,6 +418,7 @@ export function ChatCleanerWorkspace() {
 
     await submitTextToAnalysis(trimmedBrief, {
       autoAnalyze,
+      inputSource: 'cleaned_chat',
       projectTitle: projectTitle.trim() || undefined,
       clientName: clientName.trim() || undefined,
       projectType: projectType.trim() || undefined,
@@ -475,10 +519,16 @@ export function ChatCleanerWorkspace() {
                     id="cleaner-project-title"
                     type="text"
                     value={projectTitle}
-                    onChange={(e) =>
-                      updateChatCleanerDraft({ projectTitle: e.target.value })
-                    }
+                    onChange={(e) => {
+                      updateChatCleanerDraft({ projectTitle: e.target.value });
+                      setCleanError(null);
+                      setSendError(null);
+                    }}
                     disabled={isCleaning}
+                    aria-invalid={
+                      projectTitle.trim().length === 1 ||
+                      projectTitle.trim().length > 160
+                    }
                     placeholder="e.g., Clinic Portal"
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
                   />
@@ -494,10 +544,16 @@ export function ChatCleanerWorkspace() {
                     id="cleaner-client-name"
                     type="text"
                     value={clientName}
-                    onChange={(e) =>
-                      updateChatCleanerDraft({ clientName: e.target.value })
-                    }
+                    onChange={(e) => {
+                      updateChatCleanerDraft({ clientName: e.target.value });
+                      setCleanError(null);
+                      setSendError(null);
+                    }}
                     disabled={isCleaning}
+                    aria-invalid={
+                      clientName.trim().length === 1 ||
+                      clientName.trim().length > 120
+                    }
                     placeholder="e.g., Dr. Mehta"
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
                   />
@@ -513,10 +569,16 @@ export function ChatCleanerWorkspace() {
                     id="cleaner-project-type"
                     type="text"
                     value={projectType}
-                    onChange={(e) =>
-                      updateChatCleanerDraft({ projectType: e.target.value })
-                    }
+                    onChange={(e) => {
+                      updateChatCleanerDraft({ projectType: e.target.value });
+                      setCleanError(null);
+                      setSendError(null);
+                    }}
                     disabled={isCleaning}
+                    aria-invalid={
+                      projectType.trim().length === 1 ||
+                      projectType.trim().length > 80
+                    }
                     placeholder="e.g., Web App"
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-[#101B35] focus:border-teal-500 focus:outline-none"
                   />
@@ -585,7 +647,7 @@ export function ChatCleanerWorkspace() {
               <span className="text-xs text-slate-500">
                 {cleanedResult.modelMetadata?.model
                   ? `Model: ${cleanedResult.modelMetadata.model}`
-                  : 'Powered by /api/chat/clean · Max 50,000 chars'}
+                  : `Powered by /api/chat/clean · Max ${MAX_CHAT_CONVERSATION_LENGTH.toLocaleString()} chars`}
               </span>
               <Button
                 type="button"

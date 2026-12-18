@@ -25,6 +25,9 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import {
+  buildAnalyzeLimitMessage,
+  getCombinedAnalyzeLength,
+  getMaxRawRequestLengthForContext,
   MAX_ANALYZE_REQUEST_LENGTH,
   MIN_ANALYZE_REQUEST_LENGTH,
 } from '@/services/analysisService';
@@ -43,6 +46,7 @@ import type {
   VoiceRecordingStatus,
   VoiceTranscriptionMode,
 } from '@/types/voice';
+import type { AnalyzeRequestOptions } from '@/services/analysisService';
 
 const WAVEFORM_BAR_COUNT = 28;
 const IDLE_WAVEFORM = Array.from({ length: WAVEFORM_BAR_COUNT }, () => 12);
@@ -81,6 +85,9 @@ export function VoiceInputWorkspace() {
     languageCodes,
     analysisTemplate,
     lastModelUsed,
+    recordedTranscriptBaseline,
+    recordedDurationSeconds,
+    recordedLanguage,
   } = voiceDraft;
 
   const speechCtor = useMemo(() => getBrowserSpeechRecognitionConstructor(), []);
@@ -267,12 +274,22 @@ export function VoiceInputWorkspace() {
           const nextText = baseTranscriptRef.current
             ? `${baseTranscriptRef.current}\n${response.transcript}`.trim()
             : response.transcript;
+          const primaryLang =
+            response.analysisPayloadTemplate?.voiceMetadata?.language ??
+            (languageCodesRef.current.split(',')[0]?.trim() || null);
+          const resolvedDuration =
+            response.analysisPayloadTemplate?.voiceMetadata?.durationSeconds ??
+            response.durationSeconds ??
+            finalDuration;
 
           transcriptRef.current = nextText;
           updateVoiceDraft({
             transcript: nextText,
             analysisTemplate: response.analysisPayloadTemplate,
             lastModelUsed: response.modelMetadata?.model ?? null,
+            recordedTranscriptBaseline: nextText,
+            recordedDurationSeconds: resolvedDuration,
+            recordedLanguage: primaryLang,
           });
           recordingStatusRef.current = 'idle';
           setRecordingStatus('idle');
@@ -281,8 +298,15 @@ export function VoiceInputWorkspace() {
           setFallbackNotice(null);
         } catch (err) {
           if (fallbackCaptured) {
+            const primaryLang = languageCodesRef.current.split(',')[0]?.trim() || null;
             transcriptRef.current = preservedFallbackText;
-            updateVoiceDraft({ transcript: preservedFallbackText });
+            updateVoiceDraft({
+              transcript: preservedFallbackText,
+              analysisTemplate: null,
+              recordedTranscriptBaseline: preservedFallbackText,
+              recordedDurationSeconds: finalDuration,
+              recordedLanguage: primaryLang,
+            });
             recordingStatusRef.current = 'idle';
             setRecordingStatus('idle');
             setErrorCode(null);
@@ -330,6 +354,15 @@ export function VoiceInputWorkspace() {
       return;
     }
 
+    if (fallbackCaptured) {
+      const primaryLang = languageCodesRef.current.split(',')[0]?.trim() || null;
+      updateVoiceDraft({
+        analysisTemplate: null,
+        recordedTranscriptBaseline: preservedFallbackText,
+        recordedDurationSeconds: finalDuration,
+        recordedLanguage: primaryLang,
+      });
+    }
     cleanupAudioResources();
     recordingStatusRef.current = 'idle';
     setRecordingStatus('idle');
@@ -466,6 +499,32 @@ export function VoiceInputWorkspace() {
     }, 1000);
   };
 
+  const activeAdditionalContext =
+    analysisTemplate?.additionalContext?.trim() || DEFAULT_VOICE_CONTEXT;
+  const maxTranscriptLength = getMaxRawRequestLengthForContext(activeAdditionalContext);
+
+  const buildVoiceAnalyzeOptions = (trimmedText: string): AnalyzeRequestOptions => {
+    const resolvedLanguage =
+      recordedLanguage ?? analysisTemplate?.voiceMetadata?.language;
+    const resolvedDuration =
+      recordedDurationSeconds ?? analysisTemplate?.voiceMetadata?.durationSeconds;
+    const wasTranscriptEdited =
+      recordedTranscriptBaseline !== null
+        ? trimmedText !== recordedTranscriptBaseline.trim()
+        : true;
+
+    return {
+      additionalContext: activeAdditionalContext,
+      inputSource: 'voice_transcript',
+      voiceTranscriptBaseline: recordedTranscriptBaseline,
+      voiceMetadata: {
+        wasTranscriptEdited,
+        ...(resolvedLanguage ? { language: resolvedLanguage } : {}),
+        ...(typeof resolvedDuration === 'number' ? { durationSeconds: resolvedDuration } : {}),
+      },
+    };
+  };
+
   const handleSubmitForAnalysis = async () => {
     const trimmed = transcript.trim();
     if (!trimmed) {
@@ -482,9 +541,12 @@ export function VoiceInputWorkspace() {
       return;
     }
 
-    if (trimmed.length > MAX_ANALYZE_REQUEST_LENGTH) {
+    if (
+      getCombinedAnalyzeLength(trimmed, activeAdditionalContext) >
+      MAX_ANALYZE_REQUEST_LENGTH
+    ) {
       setValidationError(
-        `Transcript exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmed.length.toLocaleString()} characters). Please shorten it before analyzing.`
+        buildAnalyzeLimitMessage(trimmed, activeAdditionalContext, 'Transcript')
       );
       return;
     }
@@ -492,14 +554,18 @@ export function VoiceInputWorkspace() {
     setValidationError(null);
     await submitTextToAnalysis(trimmed, {
       autoAnalyze: true,
-      additionalContext:
-        analysisTemplate?.additionalContext ?? DEFAULT_VOICE_CONTEXT,
+      ...buildVoiceAnalyzeOptions(trimmed),
     });
   };
 
   const trimmedTranscriptLength = transcript.trim().length;
+  const combinedAnalyzeLength = getCombinedAnalyzeLength(
+    transcript,
+    activeAdditionalContext
+  );
   const isTranscriptOverLimit =
-    trimmedTranscriptLength > MAX_ANALYZE_REQUEST_LENGTH;
+    trimmedTranscriptLength > 0 &&
+    combinedAnalyzeLength > MAX_ANALYZE_REQUEST_LENGTH;
 
   const combinedDisplayPreview = interimTranscript
     ? `${transcript}${transcript ? ' ' : ''}${interimTranscript}`
@@ -837,11 +903,11 @@ export function VoiceInputWorkspace() {
                       isTranscriptOverLimit ? 'font-medium text-rose-700' : 'text-slate-600'
                     )}
                   >
-                    {transcript.length.toLocaleString()} / {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters
+                    {combinedAnalyzeLength.toLocaleString()} / {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} total chars (max {maxTranscriptLength.toLocaleString()} transcript)
                   </span>
                   <span className={cn(isTranscriptOverLimit && 'font-medium text-rose-700')}>
                     {isTranscriptOverLimit
-                      ? `Exceeds limit by ${(trimmedTranscriptLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                      ? `Exceeds limit by ${(combinedAnalyzeLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
                       : trimmedTranscriptLength < MIN_ANALYZE_REQUEST_LENGTH
                         ? `Add at least ${MIN_ANALYZE_REQUEST_LENGTH - trimmedTranscriptLength} more characters to analyze`
                         : 'Ready for requirement analysis'}
@@ -864,7 +930,7 @@ export function VoiceInputWorkspace() {
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                   <span>
                     {validationError ??
-                      `Transcript exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit. Please shorten it by ${(trimmedTranscriptLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters before analyzing, or click Review in Request Editor to trim it there.`}
+                      `${buildAnalyzeLimitMessage(transcript, activeAdditionalContext, 'Transcript')} Or click Review in Request Editor to trim it there.`}
                   </span>
                 </div>
               )}
@@ -878,8 +944,7 @@ export function VoiceInputWorkspace() {
                 onClick={() =>
                   void submitTextToAnalysis(transcript.trim(), {
                     autoAnalyze: false,
-                    additionalContext:
-                      analysisTemplate?.additionalContext ?? DEFAULT_VOICE_CONTEXT,
+                    ...buildVoiceAnalyzeOptions(transcript.trim()),
                   })
                 }
               >

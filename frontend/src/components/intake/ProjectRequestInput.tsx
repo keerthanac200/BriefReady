@@ -23,6 +23,10 @@ import { IntakePreviewPanel } from '@/components/intake/IntakePreviewPanel';
 import { SampleRequestCards } from '@/components/intake/SampleRequestCards';
 import { cn } from '@/lib/utils';
 import {
+  buildAnalyzeLimitMessage,
+  getCombinedAnalyzeLength,
+  getMaxRawRequestLengthForContext,
+  MAX_ADDITIONAL_CONTEXT_LENGTH,
   MAX_ANALYZE_REQUEST_LENGTH,
   MIN_ANALYZE_REQUEST_LENGTH,
 } from '@/services/analysisService';
@@ -35,6 +39,7 @@ export function ProjectRequestInput() {
     status,
     errorMessage,
     analysis,
+    pendingAnalyzeOptions,
     setRawRequest,
     selectSampleRequest,
     clearRequest,
@@ -45,8 +50,14 @@ export function ProjectRequestInput() {
   const isAnalyzing = status === 'analyzing';
   const charCount = rawRequest.length;
   const trimmedLength = rawRequest.trim().length;
+  const trimmedContext = pendingAnalyzeOptions.additionalContext?.trim();
+  const combinedLength = getCombinedAnalyzeLength(rawRequest, trimmedContext);
+  const maxRequestLength = getMaxRawRequestLengthForContext(trimmedContext);
   const wordCount = trimmedLength > 0 ? rawRequest.trim().split(/\s+/).length : 0;
-  const isOverLimit = trimmedLength > MAX_ANALYZE_REQUEST_LENGTH;
+  const isOverLimit =
+    (Boolean(trimmedContext) &&
+      (trimmedContext?.length ?? 0) > MAX_ADDITIONAL_CONTEXT_LENGTH) ||
+    combinedLength > MAX_ANALYZE_REQUEST_LENGTH;
   const isLivePreview = import.meta.env.VITE_USE_MOCK_ANALYSIS !== 'true';
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -151,7 +162,9 @@ export function ProjectRequestInput() {
                           isOverLimit ? 'text-rose-700' : 'text-slate-700'
                         )}
                       >
-                        {charCount.toLocaleString()} / {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters
+                        {trimmedContext
+                          ? `${combinedLength.toLocaleString()} / ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters (incl. context; max ${maxRequestLength.toLocaleString()} request)`
+                          : `${charCount.toLocaleString()} / ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters`}
                       </span>
                       <span aria-hidden="true" className="text-slate-300">
                         •
@@ -167,7 +180,9 @@ export function ProjectRequestInput() {
                       )}
                     >
                       {isOverLimit
-                        ? `Exceeds limit by ${(trimmedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                        ? combinedLength > MAX_ANALYZE_REQUEST_LENGTH
+                          ? `Exceeds limit by ${(combinedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                          : `Additional context exceeds ${MAX_ADDITIONAL_CONTEXT_LENGTH.toLocaleString()}-character limit`
                         : trimmedLength < MIN_ANALYZE_REQUEST_LENGTH
                           ? `Add at least ${MIN_ANALYZE_REQUEST_LENGTH - trimmedLength} more ${MIN_ANALYZE_REQUEST_LENGTH - trimmedLength === 1 ? 'character' : 'characters'} to analyze`
                           : 'Ready to analyze'}
@@ -214,8 +229,9 @@ export function ProjectRequestInput() {
                     <div className="flex-1">
                       <p className="font-medium">Input exceeds maximum length</p>
                       <p className="mt-0.5 text-xs text-rose-700">
-                        Requirement analysis accepts up to {MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters. Please trim{' '}
-                        {(trimmedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters or run the Messy Chat Cleaner first.
+                        {trimmedContext
+                          ? buildAnalyzeLimitMessage(rawRequest, trimmedContext)
+                          : `Requirement analysis accepts up to ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters. Please trim ${(trimmedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters or run the Messy Chat Cleaner first.`}
                       </p>
                     </div>
                   </div>

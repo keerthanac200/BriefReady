@@ -39,6 +39,9 @@ export function AnalysisWorkspace() {
     errorMessage,
     activeSavedProject,
     activeProjectVersion,
+    isViewingHistoricalVersion,
+    historicalVersionView,
+    openingProjectId,
     isSavingProject,
     saveProjectError,
     saveProjectConflict,
@@ -149,12 +152,19 @@ export function AnalysisWorkspace() {
             <Badge variant="teal" className="tabular-nums">
               {analysis.confidenceScore ?? "N/A"}{analysis.confidenceScore !== null && "%"} Clarity Score
             </Badge>
-            {activeSavedProject && (
-              <Badge variant="confirmed" className="text-[11px]">
-                <BookmarkCheck className="h-3 w-3" />
-                Saved{activeProjectVersion ? ` · v${activeProjectVersion}` : ''}
-              </Badge>
-            )}
+            {activeSavedProject &&
+              (isViewingHistoricalVersion ? (
+                <Badge variant="unclear" className="text-[11px]">
+                  <History className="h-3 w-3" />
+                  Historical Snapshot &middot; v
+                  {historicalVersionView?.version ?? activeProjectVersion}
+                </Badge>
+              ) : (
+                <Badge variant="confirmed" className="text-[11px]">
+                  <BookmarkCheck className="h-3 w-3" />
+                  Saved{activeProjectVersion ? ` · v${activeProjectVersion}` : ''}
+                </Badge>
+              ))}
             {analysis.isMockPreview ? (
               <Badge variant="outline" className="text-[11px]">
                 Sample / Mock Preview · Backend AI Pending
@@ -212,20 +222,22 @@ export function AnalysisWorkspace() {
                 <History className="h-3.5 w-3.5 text-teal-600" />
                 Versions
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isSavingProject}
-                onClick={() => void saveChangesToActiveProject()}
-              >
-                {isSavingProject ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5 text-teal-600" />
-                )}
-                {isSavingProject ? 'Saving...' : 'Save Changes'}
-              </Button>
+              {!isViewingHistoricalVersion && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isSavingProject}
+                  onClick={() => void saveChangesToActiveProject()}
+                >
+                  {isSavingProject ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5 text-teal-600" />
+                  )}
+                  {isSavingProject ? 'Saving...' : 'Save Changes'}
+                </Button>
+              )}
             </>
           ) : (
             <Button
@@ -251,6 +263,55 @@ export function AnalysisWorkspace() {
           <CopyBriefPdfButton analysis={analysis} />
         </div>
       </div>
+
+      {isViewingHistoricalVersion && historicalVersionView && (
+        <div
+          role="status"
+          className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-950 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-2.5">
+            <History className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Viewing historical snapshot: {historicalVersionView.projectName} &middot;{' '}
+                {historicalVersionView.briefTitle} (v{historicalVersionView.version})
+              </p>
+              <p className="text-xs text-amber-800">
+                {historicalVersionView.isDifferentBrief
+                  ? 'This snapshot belongs to another brief in this project. Saving is disabled while viewing a historical snapshot to avoid overwriting the active brief.'
+                  : `Read-only historical view${
+                      historicalVersionView.latestVersion
+                        ? ` (latest saved version is v${historicalVersionView.latestVersion})`
+                        : ''
+                    }. Saving is disabled until you return to the latest version.`}
+              </p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={openingProjectId === historicalVersionView.projectId}
+            onClick={() =>
+              void openSavedProject(historicalVersionView.projectId, 'analysis')
+            }
+            className="shrink-0 border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+          >
+            {openingProjectId === historicalVersionView.projectId ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading Latest...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Return to Latest Version
+              </>
+            )}
+          </Button>
+        </div>
+      )}
 
       {saveProjectSuccessMessage && (
         <div

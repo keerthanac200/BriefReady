@@ -1,4 +1,4 @@
-import { apiRequest } from '@/services/apiClient';
+import { ApiError, apiRequest } from '@/services/apiClient';
 import type {
   AnalysisResult,
   DeliverableItem,
@@ -7,10 +7,16 @@ import type {
 } from '@/types/brief';
 import type {
   BackendBriefRow,
+  BackendBriefWithChildrenResponse,
+  BackendChecklistItemRow,
   BackendProjectDetailResponse,
   BackendProjectRow,
   BackendProjectVersionRow,
+  BackendRequirementRow,
   BackendSaveProjectResponse,
+  BackendTaskRow,
+  BackendVersionSnapshotPayload,
+  CompareVersionsPayload,
   DeleteProjectResult,
   ProjectListMeta,
   ProjectListQueryParams,
@@ -21,8 +27,21 @@ import type {
   SavedProjectSummary,
   SaveProjectFromAnalysisPayload,
   StructuredAnalysisPayload,
+  UpdateBriefByIdParams,
+  UpdateChecklistItemPayload,
+  UpdatedChecklistItem,
+  UpdatedProjectTask,
+  UpdateProjectTaskPayload,
   UpdateSavedProjectPayload,
+  VersionComparisonResult,
 } from '@/types/history';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: string | null | undefined): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
 
 function mapProjectRow(row: BackendProjectRow): SavedProjectSummary {
   return {
@@ -91,14 +110,25 @@ const PLACEHOLDER_NEXT_STEPS_TEXT =
 const PLACEHOLDER_SUMMARY_TEXT =
   'no executive summary saved for this project yet.';
 
-/**
- * Converts a frontend AnalysisResult into the backend structuredBriefPayloadSchema
- * expected by POST /api/projects/save and PATCH /api/projects/:projectId.
- */
-export function buildStructuredAnalysisPayload(
+interface BriefSectionsPayload {
+  title: string;
+  summary: string;
+  problemStatement: string;
+  targetAudience?: string;
+  goals: string[];
+  scope: {
+    inScope: string[];
+    outOfScope: string[];
+  };
+  assumptions: string[];
+  openQuestions: string[];
+  risks: StructuredAnalysisPayload['risks'];
+}
+
+function buildBriefContentSections(
   analysis: AnalysisResult,
   fallbackTitle?: string
-): StructuredAnalysisPayload {
+): BriefSectionsPayload {
   const scopeLines = splitLines(analysis.brief.scopeOverview).filter(
     (line) => line.toLowerCase() !== PLACEHOLDER_SCOPE_TEXT
   );
@@ -156,25 +186,6 @@ export function buildStructuredAnalysisPayload(
     nextStepsLines.push(line);
   }
 
-  const combinedRequirements: StructuredAnalysisPayload['requirements'] = [
-    ...analysis.confirmedRequirements.map((req) => ({
-      title: ensureMinLength(req.title, 'Confirmed Requirement', 2).slice(0, 200),
-      description: ensureMinLength(req.description, req.title, 2).slice(0, 2000),
-      category: mapCategoryToContract(req.tag),
-      priority: req.impact ?? 'medium',
-    })),
-    ...analysis.unclearRequirements.map((req) => ({
-      title: ensureMinLength(req.title, 'Unclear Requirement', 2).slice(0, 200),
-      description: ensureMinLength(
-        req.reason ? `${req.description} (${req.reason})` : req.description,
-        req.title,
-        2
-      ).slice(0, 2000),
-      category: mapCategoryToContract(req.tag),
-      priority: req.impact ?? 'medium',
-    })),
-  ];
-
   const risksFromIndicators: StructuredAnalysisPayload['risks'] = [
     ...analysis.vaguenessIndicators.map((v) => {
       const formattedDesc =
@@ -223,18 +234,6 @@ export function buildStructuredAnalysisPayload(
       inScope,
       outOfScope,
     },
-    requirements: combinedRequirements,
-    deliverables: analysis.deliverables.map((del) => ({
-      title: ensureMinLength(del.title, 'Project Deliverable', 2).slice(0, 200),
-      description: `Phase: ${del.phase}`,
-      acceptanceCriteria: [],
-      estimatedEffort: del.effort ? del.effort.slice(0, 100) : undefined,
-    })),
-    checklist: analysis.deliverables.map((del) => ({
-      label: ensureMinLength(del.title, 'Deliverable item', 2).slice(0, 300),
-      category: del.phase,
-      isRequired: true,
-    })),
     assumptions: nextStepsLines,
     openQuestions: analysis.clarificationQuestions
       .map((q) => q.question.trim())
@@ -243,8 +242,126 @@ export function buildStructuredAnalysisPayload(
   };
 }
 
+function buildContractRequirements(
+  analysis: AnalysisResult
+): StructuredAnalysisPayload['requirements'] {
+  return [
+    ...analysis.confirmedRequirements.map((req) => ({
+      title: ensureMinLength(req.title, 'Confirmed Requirement', 2).slice(0, 200),
+      description: ensureMinLength(req.description, req.title, 2).slice(0, 2000),
+      category: mapCategoryToContract(req.tag),
+      priority: req.impact ?? 'medium',
+    })),
+    ...analysis.unclearRequirements.map((req) => ({
+      title: ensureMinLength(req.title, 'Unclear Requirement', 2).slice(0, 200),
+      description: ensureMinLength(
+        req.reason ? `${req.description} (${req.reason})` : req.description,
+        req.title,
+        2
+      ).slice(0, 2000),
+      category: mapCategoryToContract(req.tag),
+      priority: req.impact ?? 'medium',
+    })),
+  ];
+}
+
+function buildContractDeliverables(
+  analysis: AnalysisResult
+): StructuredAnalysisPayload['deliverables'] {
+  return analysis.deliverables.map((del) => ({
+    title: ensureMinLength(del.title, 'Project Deliverable', 2).slice(0, 200),
+    description: `Phase: ${del.phase}`,
+    acceptanceCriteria: [],
+    estimatedEffort: del.effort ? del.effort.slice(0, 100) : undefined,
+  }));
+}
+
+function buildContractChecklist(
+  analysis: AnalysisResult
+): StructuredAnalysisPayload['checklist'] {
+  return analysis.deliverables.map((del) => ({
+    label: ensureMinLength(del.title, 'Deliverable item', 2).slice(0, 300),
+    category: del.phase,
+    isRequired: true,
+  }));
+}
+
+/**
+ * Converts a frontend AnalysisResult into the backend structuredBriefPayloadSchema
+ * expected by POST /api/projects/save and PATCH /api/projects/:projectId.
+ */
+export function buildStructuredAnalysisPayload(
+  analysis: AnalysisResult,
+  fallbackTitle?: string
+): StructuredAnalysisPayload {
+  return {
+    ...buildBriefContentSections(analysis, fallbackTitle),
+    requirements: buildContractRequirements(analysis),
+    deliverables: buildContractDeliverables(analysis),
+    checklist: buildContractChecklist(analysis),
+  };
+}
+
+function findMatchingChecklistItem(
+  title: string,
+  checklistItems: BackendChecklistItemRow[],
+  usedChecklistIds: Set<string>,
+  options?: {
+    briefId?: string | null;
+    expectedPhase?: DeliverableItem['phase'];
+  }
+): BackendChecklistItemRow | undefined {
+  const normalizedTitle = title.trim().toLowerCase();
+  if (!normalizedTitle) return undefined;
+
+  const briefId = options?.briefId;
+  const expectedPhase = options?.expectedPhase;
+  const unusedItems = checklistItems.filter((item) => !usedChecklistIds.has(item.id));
+  const candidates =
+    briefId !== undefined && briefId !== null
+      ? unusedItems.filter((item) => item.brief_id === briefId || !item.brief_id)
+      : unusedItems;
+
+  if (candidates.length === 0) return undefined;
+
+  const exactMatches = candidates.filter(
+    (item) => item.label.trim().toLowerCase() === normalizedTitle
+  );
+  // Task titles truncate at 200 chars while checklist labels allow 300 chars.
+  const matches =
+    exactMatches.length > 0
+      ? exactMatches
+      : normalizedTitle.length >= 200
+        ? candidates.filter((item) =>
+            item.label.trim().toLowerCase().startsWith(normalizedTitle)
+          )
+        : [];
+
+  if (matches.length === 0) return undefined;
+
+  const scopedMatches =
+    briefId !== undefined && briefId !== null
+      ? (() => {
+          const directBriefMatches = matches.filter((item) => item.brief_id === briefId);
+          return directBriefMatches.length > 0 ? directBriefMatches : matches;
+        })()
+      : matches;
+
+  if (expectedPhase) {
+    const phaseMatch = scopedMatches.find(
+      (item) =>
+        Boolean(item.category?.trim()) &&
+        normalizePhaseFromDescription(item.category ?? undefined) === expectedPhase
+    );
+    if (phaseMatch) return phaseMatch;
+  }
+
+  return scopedMatches[0];
+}
+
 function hydrateAnalysisFromStructured(params: {
   id: string;
+  briefId?: string | null;
   sourceLabel: string;
   updatedAt: string;
   rawRequest: string;
@@ -254,9 +371,11 @@ function hydrateAnalysisFromStructured(params: {
   dbRequirements?: BackendProjectDetailResponse['requirements'];
   dbTasks?: BackendProjectDetailResponse['tasks'];
   dbChecklist?: BackendProjectDetailResponse['checklist'];
+  isSnapshot?: boolean;
 }): AnalysisResult {
   const {
     id,
+    briefId = null,
     sourceLabel,
     updatedAt,
     rawRequest,
@@ -266,6 +385,7 @@ function hydrateAnalysisFromStructured(params: {
     dbRequirements = [],
     dbTasks = [],
     dbChecklist = [],
+    isSnapshot = false,
   } = params;
 
   const confirmedRequirements: RequirementItem[] =
@@ -285,54 +405,92 @@ function hydrateAnalysisFromStructured(params: {
           impact: normalizePriority(req.priority),
         }));
 
-  const checklistCompletedMap = new Map(
-    dbChecklist.map((item) => [item.label.toLowerCase(), item.is_completed])
-  );
-  const checklistCategoryMap = new Map(
-    dbChecklist.map((item) => [item.label.toLowerCase(), item.category ?? undefined])
-  );
-  const structuredDeliverablePhaseMap = new Map(
-    (structured?.deliverables ?? []).map((del) => [
-      del.title.toLowerCase(),
-      normalizePhaseFromDescription(del.description),
-    ])
-  );
+  const structuredDeliverablePhaseMap = new Map<string, DeliverableItem['phase']>();
+  for (const del of structured?.deliverables ?? []) {
+    const key = del.title.trim().toLowerCase();
+    if (!structuredDeliverablePhaseMap.has(key)) {
+      structuredDeliverablePhaseMap.set(key, normalizePhaseFromDescription(del.description));
+    }
+  }
 
+  const usedChecklistIds = new Set<string>();
   const deliverables: DeliverableItem[] =
     dbTasks.length > 0
       ? dbTasks.map((task) => {
-          const titleKey = task.title.toLowerCase();
+          const titleKey = task.title.trim().toLowerCase();
+          const expectedPhase = task.description?.trim()
+            ? normalizePhaseFromDescription(task.description)
+            : structuredDeliverablePhaseMap.get(titleKey);
+
+          const matchedChecklist = findMatchingChecklistItem(
+            task.title,
+            dbChecklist,
+            usedChecklistIds,
+            {
+              briefId: task.brief_id ?? briefId,
+              expectedPhase,
+            }
+          );
+          if (matchedChecklist) {
+            usedChecklistIds.add(matchedChecklist.id);
+          }
+
           const phaseSource =
-            task.description?.trim() || checklistCategoryMap.get(titleKey);
+            task.description?.trim() || matchedChecklist?.category?.trim();
           const resolvedPhase = phaseSource
             ? normalizePhaseFromDescription(phaseSource)
             : (structuredDeliverablePhaseMap.get(titleKey) ?? 'Engineering');
 
           return {
             id: task.id,
+            taskId: !isSnapshot && isValidUuid(task.id) ? task.id : null,
+            checklistItemId:
+              !isSnapshot && matchedChecklist && isValidUuid(matchedChecklist.id)
+                ? matchedChecklist.id
+                : null,
             title: task.title,
             phase: resolvedPhase,
-            completed:
-              task.status === 'done' ||
-              (checklistCompletedMap.get(titleKey) ?? false),
+            completed: task.status === 'done',
             effort: task.estimated_effort ?? 'TBD',
           };
         })
       : (structured?.deliverables ?? []).length > 0
         ? (structured?.deliverables ?? []).map((del, index) => {
-            const titleKey = del.title.toLowerCase();
+            const matchedChecklist = findMatchingChecklistItem(
+              del.title,
+              dbChecklist,
+              usedChecklistIds,
+              {
+                briefId,
+                expectedPhase: del.description
+                  ? normalizePhaseFromDescription(del.description)
+                  : undefined,
+              }
+            );
+            if (matchedChecklist) {
+              usedChecklistIds.add(matchedChecklist.id);
+            }
+
             return {
               id: `del-${index + 1}`,
+              taskId: null,
+              checklistItemId:
+                !isSnapshot && matchedChecklist && isValidUuid(matchedChecklist.id)
+                  ? matchedChecklist.id
+                  : null,
               title: del.title,
               phase: normalizePhaseFromDescription(
-                del.description || checklistCategoryMap.get(titleKey)
+                del.description || matchedChecklist?.category || undefined
               ),
-              completed: checklistCompletedMap.get(titleKey) ?? false,
+              completed: matchedChecklist?.is_completed ?? false,
               effort: del.estimatedEffort ?? 'TBD',
             };
           })
         : dbChecklist.map((item) => ({
             id: item.id,
+            taskId: null,
+            checklistItemId:
+              !isSnapshot && isValidUuid(item.id) ? item.id : null,
             title: item.label,
             phase: normalizePhaseFromDescription(item.category ?? undefined),
             completed: item.is_completed,
@@ -502,6 +660,7 @@ function buildAnalysisFromProjectDetail(
 
   const analysis = hydrateAnalysisFromStructured({
     id: briefId ?? detail.id,
+    briefId,
     sourceLabel: detail.project_type ? `Saved · ${detail.project_type}` : 'Saved Project',
     updatedAt:
       detail.latestBrief?.updatedAt ?? latestBriefRow?.updated_at ?? detail.updated_at,
@@ -622,66 +781,296 @@ export async function saveProjectAnalysis(
   return getSavedProjectDetail(data.project.id);
 }
 
-/**
- * PATCH /api/projects/:projectId — updates metadata and optionally records a new brief version
- * with optimistic locking (`expectedVersion`).
- */
-export async function updateSavedProject(
-  payload: UpdateSavedProjectPayload
-): Promise<SavedProjectDetail> {
-  const patchBody: Record<string, unknown> = {};
+function buildBriefPatchBody(params: {
+  expectedVersion?: number;
+  changeSummary?: string;
+  rawRequest?: string;
+  analysis?: AnalysisResult;
+  briefUpdates?: UpdateSavedProjectPayload['briefUpdates'];
+  fallbackTitle?: string;
+  replaceCollections?: UpdateSavedProjectPayload['replaceCollections'];
+}): Record<string, unknown> {
+  const briefPatch: Record<string, unknown> = {};
 
-  if (payload.name !== undefined) {
-    const trimmedName = payload.name.trim();
-    patchBody.name = (trimmedName || 'Untitled BriefReady Project').slice(0, 160);
+  if (params.expectedVersion !== undefined) {
+    briefPatch.expectedVersion = params.expectedVersion;
   }
-  if (payload.clientName !== undefined) {
-    const trimmed = payload.clientName?.trim() ?? '';
-    patchBody.clientName = trimmed.length > 0 ? trimmed.slice(0, 120) : null;
+  if (params.changeSummary?.trim()) {
+    briefPatch.changeSummary = params.changeSummary.trim().slice(0, 300);
   }
-  if (payload.description !== undefined) {
-    const trimmed = payload.description?.trim() ?? '';
-    patchBody.description = trimmed.length > 0 ? trimmed.slice(0, 2000) : null;
-  }
-  if (payload.projectType !== undefined) {
-    const trimmed = payload.projectType?.trim() ?? '';
-    patchBody.projectType = trimmed.length > 0 ? trimmed.slice(0, 80) : null;
-  }
-  if (payload.status !== undefined) patchBody.status = payload.status;
-  if (payload.expectedVersion !== undefined) {
-    patchBody.expectedVersion = payload.expectedVersion;
-  }
-  if (payload.changeSummary?.trim()) {
-    patchBody.changeSummary = payload.changeSummary.trim().slice(0, 300);
-  }
-  if (payload.rawRequest !== undefined && payload.rawRequest.trim().length >= 10) {
-    patchBody.rawRequest = payload.rawRequest.trim().slice(0, 25000);
+  if (params.rawRequest !== undefined && params.rawRequest.trim().length >= 10) {
+    briefPatch.rawRequest = params.rawRequest.trim().slice(0, 25000);
   }
 
-  if (payload.analysis) {
-    patchBody.structuredAnalysis = buildStructuredAnalysisPayload(
-      payload.analysis,
-      payload.name
-    );
-  } else if (payload.briefUpdates) {
-    const briefPatch: Record<string, unknown> = {};
-    if (payload.expectedVersion !== undefined) {
-      briefPatch.expectedVersion = payload.expectedVersion;
+  if (params.analysis) {
+    const sections = buildBriefContentSections(params.analysis, params.fallbackTitle);
+    briefPatch.title = sections.title;
+    briefPatch.summary = sections.summary;
+    briefPatch.problemStatement = sections.problemStatement;
+    briefPatch.targetAudience = sections.targetAudience ?? null;
+    briefPatch.goals = sections.goals;
+    briefPatch.scope = sections.scope;
+    briefPatch.assumptions = sections.assumptions;
+    briefPatch.openQuestions = sections.openQuestions;
+    briefPatch.risks = sections.risks;
+
+    if (params.replaceCollections?.requirements === true) {
+      briefPatch.requirements = buildContractRequirements(params.analysis);
     }
-    if (payload.briefUpdates.projectTitle !== undefined) {
+    if (params.replaceCollections?.deliverables === true) {
+      briefPatch.deliverables = buildContractDeliverables(params.analysis);
+    }
+    if (params.replaceCollections?.checklist === true) {
+      briefPatch.checklist = buildContractChecklist(params.analysis);
+    }
+  } else if (params.briefUpdates) {
+    if (params.briefUpdates.projectTitle !== undefined) {
       briefPatch.title = ensureMinLength(
-        payload.briefUpdates.projectTitle,
+        params.briefUpdates.projectTitle,
         'Untitled Project',
         2
       ).slice(0, 200);
     }
-    if (payload.briefUpdates.executiveSummary !== undefined) {
+    if (params.briefUpdates.executiveSummary !== undefined) {
       briefPatch.summary = ensureMinLength(
-        payload.briefUpdates.executiveSummary,
+        params.briefUpdates.executiveSummary,
         'Project executive summary.',
         10
       ).slice(0, 5000);
     }
+  }
+
+  return briefPatch;
+}
+
+function buildDetailFromBriefResponse(
+  brief: BackendBriefWithChildrenResponse,
+  projectSummary?: SavedProjectSummary | null,
+  fallbackTitle?: string
+): SavedProjectDetail {
+  const structured: Partial<StructuredAnalysisPayload> = brief.structured_analysis ?? {
+    title: brief.title,
+    summary: brief.summary,
+    problemStatement: brief.problem_statement,
+    targetAudience: brief.target_audience ?? undefined,
+    goals: brief.goals ?? [],
+    scope: {
+      inScope: brief.scope?.inScope ?? [],
+      outOfScope: brief.scope?.outOfScope ?? [],
+    },
+    assumptions: brief.assumptions ?? [],
+    openQuestions: brief.open_questions ?? [],
+    risks: brief.risks ?? [],
+  };
+
+  const currentVersion = brief.version ?? 1;
+  const projectType = projectSummary?.projectType ?? null;
+  const projectName = projectSummary?.name ?? fallbackTitle ?? brief.title;
+  const analysis = hydrateAnalysisFromStructured({
+    id: brief.id,
+    briefId: brief.id,
+    sourceLabel: projectType ? `Saved · ${projectType}` : 'Saved Project',
+    updatedAt: brief.updated_at,
+    rawRequest: brief.raw_request,
+    structured,
+    fallbackTitle: projectName,
+    fallbackDescription: projectSummary?.description ?? null,
+    dbRequirements: brief.requirements,
+    dbTasks: brief.deliverables,
+    dbChecklist: brief.checklist,
+  });
+
+  const isLatestProjectBrief =
+    !projectSummary?.latestBriefId ||
+    projectSummary.latestBriefId === brief.id ||
+    currentVersion >= (projectSummary.latestBriefVersion ?? 0);
+
+  return {
+    id: brief.project_id,
+    name: projectName,
+    clientName: projectSummary?.clientName ?? null,
+    description: projectSummary?.description ?? null,
+    projectType,
+    status: projectSummary?.status ?? 'active',
+    createdAt: projectSummary?.createdAt ?? brief.created_at,
+    updatedAt: brief.updated_at,
+    briefCount: projectSummary?.briefCount,
+    versionCount:
+      projectSummary?.versionCount !== undefined
+        ? projectSummary.versionCount + 1
+        : currentVersion,
+    latestBriefId: isLatestProjectBrief ? brief.id : projectSummary?.latestBriefId,
+    latestBriefTitle: isLatestProjectBrief
+      ? brief.title
+      : projectSummary?.latestBriefTitle,
+    latestBriefVersion: isLatestProjectBrief
+      ? currentVersion
+      : projectSummary?.latestBriefVersion,
+    approvalStatus: projectSummary?.approvalStatus,
+    briefId: brief.id,
+    currentVersion,
+    rawRequest: brief.raw_request,
+    analysis,
+    structuredAnalysis: structured as StructuredAnalysisPayload,
+  };
+}
+
+/**
+ * PATCH /api/briefs/:briefId — updates a specific brief atomically with optimistic locking
+ * (`expectedVersion`), omitting unchanged collection arrays so existing task/checklist
+ * completion states are preserved on the backend.
+ */
+export async function updateBriefById(
+  briefId: string,
+  params: UpdateBriefByIdParams
+): Promise<SavedProjectDetail> {
+  if (!Number.isInteger(params.expectedVersion) || params.expectedVersion < 1) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      'expectedVersion is required when updating a brief.'
+    );
+  }
+
+  const patchBody = buildBriefPatchBody({
+    expectedVersion: params.expectedVersion,
+    changeSummary: params.changeSummary,
+    rawRequest: params.rawRequest,
+    analysis: params.analysis,
+    briefUpdates: params.briefUpdates,
+    fallbackTitle: params.fallbackTitle ?? params.projectSummary?.name,
+    replaceCollections: params.replaceCollections,
+  });
+
+  const hasContentField = Object.keys(patchBody).some(
+    (key) => key !== 'expectedVersion' && key !== 'changeSummary'
+  );
+  if (!hasContentField) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      'At least one brief field must be provided for update.'
+    );
+  }
+
+  const { data } = await apiRequest<BackendBriefWithChildrenResponse>(
+    `/api/briefs/${encodeURIComponent(briefId)}`,
+    {
+      method: 'PATCH',
+      auth: 'required',
+      body: JSON.stringify(patchBody),
+    }
+  );
+
+  return buildDetailFromBriefResponse(
+    data,
+    params.projectSummary,
+    params.fallbackTitle
+  );
+}
+
+/**
+ * PATCH /api/projects/:projectId — updates project metadata and optionally records a new brief version.
+ * When `briefId` is provided alongside brief changes, delegates brief updates to PATCH /api/briefs/:briefId
+ * with `expectedVersion` FIRST so a 409 VERSION_CONFLICT aborts before any metadata mutation.
+ */
+export async function updateSavedProject(
+  payload: UpdateSavedProjectPayload
+): Promise<SavedProjectDetail> {
+  const metadataPatchBody: Record<string, unknown> = {};
+
+  if (payload.name !== undefined) {
+    const trimmedName = payload.name.trim();
+    metadataPatchBody.name = (trimmedName || 'Untitled BriefReady Project').slice(0, 160);
+  }
+  if (payload.clientName !== undefined) {
+    const trimmed = payload.clientName?.trim() ?? '';
+    metadataPatchBody.clientName = trimmed.length > 0 ? trimmed.slice(0, 120) : null;
+  }
+  if (payload.description !== undefined) {
+    const trimmed = payload.description?.trim() ?? '';
+    metadataPatchBody.description = trimmed.length > 0 ? trimmed.slice(0, 2000) : null;
+  }
+  if (payload.projectType !== undefined) {
+    const trimmed = payload.projectType?.trim() ?? '';
+    metadataPatchBody.projectType = trimmed.length > 0 ? trimmed.slice(0, 80) : null;
+  }
+  if (payload.status !== undefined) metadataPatchBody.status = payload.status;
+
+  const hasMetadataFields = Object.keys(metadataPatchBody).length > 0;
+  const hasValidRawRequest =
+    payload.rawRequest !== undefined && payload.rawRequest.trim().length >= 10;
+  const hasBriefContent =
+    payload.analysis !== undefined ||
+    payload.briefUpdates !== undefined ||
+    hasValidRawRequest;
+
+  if (payload.briefId && hasBriefContent) {
+    const expectedVersion =
+      payload.expectedVersion ?? payload.projectSummary?.latestBriefVersion;
+    if (!expectedVersion || !Number.isInteger(expectedVersion) || expectedVersion < 1) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        'expectedVersion is required when updating a brief.'
+      );
+    }
+
+    const briefResult = await updateBriefById(payload.briefId, {
+      expectedVersion,
+      changeSummary: payload.changeSummary,
+      rawRequest: payload.rawRequest,
+      analysis: payload.analysis,
+      briefUpdates: payload.briefUpdates,
+      fallbackTitle: payload.name ?? payload.projectSummary?.name,
+      projectSummary: payload.projectSummary,
+      replaceCollections: payload.replaceCollections,
+    });
+
+    if (!hasMetadataFields) {
+      return briefResult;
+    }
+
+    const { data: updatedProjectData } = await apiRequest<BackendProjectDetailResponse>(
+      `/api/projects/${encodeURIComponent(payload.projectId)}`,
+      {
+        method: 'PATCH',
+        auth: 'required',
+        body: JSON.stringify(metadataPatchBody),
+      }
+    );
+
+    const refreshedProject = buildAnalysisFromProjectDetail(updatedProjectData);
+    return {
+      ...refreshedProject,
+      briefId: briefResult.briefId,
+      currentVersion: briefResult.currentVersion,
+      rawRequest: briefResult.rawRequest,
+      analysis: briefResult.analysis,
+      structuredAnalysis: briefResult.structuredAnalysis,
+    };
+  }
+
+  const patchBody: Record<string, unknown> = { ...metadataPatchBody };
+
+  if (hasBriefContent) {
+    if (payload.expectedVersion !== undefined) {
+      patchBody.expectedVersion = payload.expectedVersion;
+    }
+    if (payload.changeSummary?.trim()) {
+      patchBody.changeSummary = payload.changeSummary.trim().slice(0, 300);
+    }
+    if (hasValidRawRequest && payload.rawRequest !== undefined) {
+      patchBody.rawRequest = payload.rawRequest.trim().slice(0, 25000);
+    }
+
+    const briefPatch = buildBriefPatchBody({
+      expectedVersion: payload.expectedVersion,
+      analysis: payload.analysis,
+      briefUpdates: payload.briefUpdates,
+      fallbackTitle: payload.name,
+      replaceCollections: payload.replaceCollections,
+    });
     if (Object.keys(briefPatch).length > 0) {
       patchBody.brief = briefPatch;
     }
@@ -697,6 +1086,69 @@ export async function updateSavedProject(
   );
 
   return buildAnalysisFromProjectDetail(data);
+}
+
+/**
+ * PATCH /api/projects/tasks/:taskId — updates task status (or fields) and returns the updated row.
+ */
+export async function updateProjectTask(
+  taskId: string,
+  payload: UpdateProjectTaskPayload
+): Promise<UpdatedProjectTask> {
+  if (!isValidUuid(taskId)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'taskId must be a valid UUID.');
+  }
+
+  const { data } = await apiRequest<BackendTaskRow>(
+    `/api/projects/tasks/${encodeURIComponent(taskId.trim())}`,
+    {
+      method: 'PATCH',
+      auth: 'required',
+      body: JSON.stringify(payload),
+    }
+  );
+
+  return {
+    id: data.id,
+    projectId: data.project_id,
+    briefId: data.brief_id ?? null,
+    title: data.title,
+    status: data.status,
+    estimatedEffort: data.estimated_effort ?? null,
+    updatedAt: data.updated_at,
+  };
+}
+
+/**
+ * PATCH /api/projects/checklist/:itemId — updates checklist item completion state and returns the updated row.
+ */
+export async function updateProjectChecklistItem(
+  itemId: string,
+  payload: UpdateChecklistItemPayload
+): Promise<UpdatedChecklistItem> {
+  if (!isValidUuid(itemId)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'itemId must be a valid UUID.');
+  }
+
+  const { data } = await apiRequest<BackendChecklistItemRow>(
+    `/api/projects/checklist/${encodeURIComponent(itemId.trim())}`,
+    {
+      method: 'PATCH',
+      auth: 'required',
+      body: JSON.stringify(payload),
+    }
+  );
+
+  return {
+    id: data.id,
+    projectId: data.project_id,
+    briefId: data.brief_id ?? null,
+    label: data.label,
+    category: data.category ?? null,
+    isRequired: data.is_required,
+    isCompleted: data.is_completed,
+    updatedAt: data.updated_at,
+  };
 }
 
 /**
@@ -772,8 +1224,95 @@ export async function listProjectVersions(
   };
 }
 
+function normalizeSnapshotTaskStatus(rawStatus: unknown): BackendTaskRow['status'] {
+  if (rawStatus === 'in_progress' || rawStatus === 'done' || rawStatus === 'blocked') {
+    return rawStatus;
+  }
+  return 'todo';
+}
+
+function normalizeSnapshotPriority(
+  rawPriority: unknown
+): BackendRequirementRow['priority'] {
+  if (
+    rawPriority === 'low' ||
+    rawPriority === 'medium' ||
+    rawPriority === 'high' ||
+    rawPriority === 'critical'
+  ) {
+    return rawPriority;
+  }
+  return 'medium';
+}
+
+function mapSnapshotRequirements(
+  rawRows: unknown,
+  fallbackBriefId: string
+): BackendRequirementRow[] {
+  if (!Array.isArray(rawRows)) return [];
+  return rawRows
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null && typeof (item as Record<string, unknown>).title === 'string'
+    )
+    .map((row, idx) => ({
+      id: typeof row.id === 'string' && row.id ? row.id : `snap-req-${idx + 1}`,
+      brief_id: typeof row.brief_id === 'string' ? row.brief_id : fallbackBriefId,
+      title: String(row.title),
+      description: typeof row.description === 'string' ? row.description : '',
+      category: typeof row.category === 'string' ? row.category : 'functional',
+      priority: normalizeSnapshotPriority(row.priority),
+    }));
+}
+
+function mapSnapshotTasks(
+  rawRows: unknown,
+  fallbackBriefId: string
+): BackendTaskRow[] {
+  if (!Array.isArray(rawRows)) return [];
+  return rawRows
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null && typeof (item as Record<string, unknown>).title === 'string'
+    )
+    .map((row, idx) => {
+      const rawEffort = row.estimated_effort ?? row.estimatedEffort;
+      return {
+        id: typeof row.id === 'string' && row.id ? row.id : `snap-task-${idx + 1}`,
+        brief_id: typeof row.brief_id === 'string' ? row.brief_id : fallbackBriefId,
+        title: String(row.title),
+        description: typeof row.description === 'string' ? row.description : null,
+        priority: normalizeSnapshotPriority(row.priority),
+        status: normalizeSnapshotTaskStatus(row.status),
+        estimated_effort: typeof rawEffort === 'string' ? rawEffort : null,
+      };
+    });
+}
+
+function mapSnapshotChecklist(
+  rawRows: unknown,
+  fallbackBriefId: string
+): BackendProjectDetailResponse['checklist'] {
+  if (!Array.isArray(rawRows)) return [];
+  return rawRows
+    .filter(
+      (item): item is Record<string, unknown> =>
+        typeof item === 'object' && item !== null && typeof (item as Record<string, unknown>).label === 'string'
+    )
+    .map((row, idx) => ({
+      id: typeof row.id === 'string' && row.id ? row.id : `snap-check-${idx + 1}`,
+      brief_id: typeof row.brief_id === 'string' ? row.brief_id : fallbackBriefId,
+      label: String(row.label),
+      category: typeof row.category === 'string' ? row.category : null,
+      is_required: Boolean(row.is_required ?? row.isRequired ?? true),
+      is_completed: Boolean(row.is_completed ?? row.isCompleted ?? false),
+    }));
+}
+
 /**
  * GET /api/projects/:projectId/versions/:version — retrieves a specific version snapshot.
+ * Reconstructs legacy Round 2 snapshots (which omit structured_analysis and store flat
+ * camelCase brief fields + task rows under `snapshot.deliverables`) alongside modern snapshots.
  */
 export async function getProjectVersionDetail(
   projectId: string,
@@ -796,19 +1335,61 @@ export async function getProjectVersionDetail(
     auth: 'required',
   });
 
-  const snapshot = data.snapshot as
-    | {
-        structured_analysis?: Partial<StructuredAnalysisPayload>;
-        raw_request?: string;
-        requirements?: BackendProjectDetailResponse['requirements'];
-        tasks?: BackendProjectDetailResponse['tasks'];
-        checklist?: BackendProjectDetailResponse['checklist'];
-      }
-    | undefined;
+  const snapshot = data.snapshot as BackendVersionSnapshotPayload | undefined;
+
+  const legacyFallbackStructured: Partial<StructuredAnalysisPayload> | null =
+    snapshot || data.summary !== undefined || data.problem_statement !== undefined
+      ? {
+          title: snapshot?.title ?? data.title,
+          summary: snapshot?.summary ?? data.summary ?? '',
+          problemStatement:
+            snapshot?.problemStatement ?? data.problem_statement ?? '',
+          targetAudience:
+            (snapshot?.targetAudience ?? data.target_audience ?? undefined) || undefined,
+          goals: Array.isArray(snapshot?.goals)
+            ? snapshot.goals
+            : Array.isArray(data.goals)
+              ? data.goals
+              : [],
+          scope: {
+            inScope: snapshot?.scope?.inScope ?? data.scope?.inScope ?? [],
+            outOfScope: snapshot?.scope?.outOfScope ?? data.scope?.outOfScope ?? [],
+          },
+          assumptions: Array.isArray(snapshot?.assumptions)
+            ? snapshot.assumptions
+            : Array.isArray(data.assumptions)
+              ? data.assumptions
+              : [],
+          openQuestions: Array.isArray(snapshot?.openQuestions)
+            ? snapshot.openQuestions
+            : Array.isArray(data.open_questions)
+              ? data.open_questions
+              : [],
+          risks: Array.isArray(snapshot?.risks)
+            ? snapshot.risks
+            : Array.isArray(data.risks)
+              ? data.risks
+              : [],
+        }
+      : null;
 
   const structured =
-    data.structured_analysis ?? snapshot?.structured_analysis ?? null;
-  const rawRequest = data.raw_request ?? snapshot?.raw_request ?? '';
+    data.structured_analysis ??
+    snapshot?.structured_analysis ??
+    legacyFallbackStructured;
+
+  const rawRequest =
+    data.raw_request ?? snapshot?.rawRequest ?? snapshot?.raw_request ?? '';
+
+  const dbRequirements = mapSnapshotRequirements(
+    snapshot?.requirements,
+    data.brief_id
+  );
+  const dbTasks = mapSnapshotTasks(
+    snapshot?.tasks ?? snapshot?.deliverables,
+    data.brief_id
+  );
+  const dbChecklist = mapSnapshotChecklist(snapshot?.checklist, data.brief_id);
 
   return {
     id: data.id,
@@ -823,18 +1404,76 @@ export async function getProjectVersionDetail(
     structuredAnalysis: structured as StructuredAnalysisPayload | null,
     analysis: hydrateAnalysisFromStructured({
       id: data.id,
+      briefId: data.brief_id,
       sourceLabel: `Saved Version v${data.version}`,
       updatedAt: data.created_at,
       rawRequest,
       structured,
       fallbackTitle: data.title,
-      dbRequirements: Array.isArray(snapshot?.requirements)
-        ? snapshot.requirements
-        : undefined,
-      dbTasks: Array.isArray(snapshot?.tasks) ? snapshot.tasks : undefined,
-      dbChecklist: Array.isArray(snapshot?.checklist)
-        ? snapshot.checklist
-        : undefined,
+      dbRequirements: dbRequirements.length > 0 ? dbRequirements : undefined,
+      dbTasks: dbTasks.length > 0 ? dbTasks : undefined,
+      dbChecklist: dbChecklist.length > 0 ? dbChecklist : undefined,
+      isSnapshot: true,
     }),
   };
+}
+
+async function runVersionComparisonRequest(
+  path: string,
+  previousVersion: number | string,
+  currentVersion: number | string,
+  briefId?: string
+): Promise<VersionComparisonResult> {
+  if (String(previousVersion) === String(currentVersion)) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      'Select two different versions to compare.'
+    );
+  }
+
+  const body: Record<string, unknown> = {
+    previousVersion,
+    currentVersion,
+  };
+  if (briefId) {
+    body.briefId = briefId;
+  }
+
+  const { data } = await apiRequest<VersionComparisonResult>(path, {
+    method: 'POST',
+    auth: 'required',
+    body: JSON.stringify(body),
+  });
+
+  return data;
+}
+
+/**
+ * POST /api/projects/:projectId/versions/compare — compares two distinct versions of a project brief.
+ */
+export function compareProjectVersions(
+  projectId: string,
+  payload: CompareVersionsPayload
+): Promise<VersionComparisonResult> {
+  return runVersionComparisonRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/versions/compare`,
+    payload.previousVersion,
+    payload.currentVersion,
+    payload.briefId
+  );
+}
+
+/**
+ * POST /api/briefs/:briefId/versions/compare — brief-scoped version comparison alias.
+ */
+export function compareBriefVersions(
+  briefId: string,
+  payload: { previousVersion: number | string; currentVersion: number | string }
+): Promise<VersionComparisonResult> {
+  return runVersionComparisonRequest(
+    `/api/briefs/${encodeURIComponent(briefId)}/versions/compare`,
+    payload.previousVersion,
+    payload.currentVersion
+  );
 }

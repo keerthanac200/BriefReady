@@ -85,6 +85,7 @@ export interface BackendCleanChatResponse {
     expectation: string;
     category?: string;
     isExplicit?: boolean;
+    sourceQuote?: string;
   }>;
   constraints: Array<{
     type: string;

@@ -46,6 +46,65 @@ export function isAuthError(error: unknown): boolean {
   );
 }
 
+export const DEFAULT_CRUD_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_AI_REQUEST_TIMEOUT_MS = 120_000;
+
+export function sanitizeOptionalMetadata(
+  value: string | undefined,
+  maxLength: number
+): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length < 2) return undefined;
+  return trimmed.slice(0, maxLength);
+}
+
+function isAiRequestPath(normalizedPath: string): boolean {
+  return (
+    normalizedPath === '/api/briefs/analyze' ||
+    normalizedPath.startsWith('/api/chat/') ||
+    normalizedPath.startsWith('/api/voice/') ||
+    normalizedPath.endsWith('/versions/compare')
+  );
+}
+
+function resolveRequestTimeoutMs(normalizedPath: string, timeoutMs?: number): number {
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    return timeoutMs;
+  }
+  return isAiRequestPath(normalizedPath)
+    ? DEFAULT_AI_REQUEST_TIMEOUT_MS
+    : DEFAULT_CRUD_REQUEST_TIMEOUT_MS;
+}
+
+function isAbortException(error: unknown): boolean {
+  return (
+    (error instanceof DOMException || error instanceof Error) &&
+    error.name === 'AbortError'
+  );
+}
+
+function buildTimeoutOrAbortError(
+  error: unknown,
+  didTimeout: boolean,
+  effectiveTimeoutMs: number,
+  normalizedPath: string
+): ApiError | null {
+  if (didTimeout) {
+    const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+    return new ApiError(
+      408,
+      'REQUEST_TIMEOUT',
+      isAiRequestPath(normalizedPath)
+        ? `The AI request timed out after ${timeoutSeconds} seconds. Please try again.`
+        : `The request timed out after ${timeoutSeconds} seconds. Please check your connection and try again.`
+    );
+  }
+  if (isAbortException(error)) {
+    return new ApiError(0, 'REQUEST_ABORTED', 'The request was cancelled.');
+  }
+  return null;
+}
+
 export function getApiBaseUrl(): string {
   return (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 }
@@ -228,6 +287,12 @@ function buildFriendlyErrorMessage(
       'The backend AI service is currently unavailable or not configured.'
     );
   }
+  if (status === 408 || code === 'REQUEST_TIMEOUT') {
+    return (
+      baseMessage ||
+      'The request timed out while waiting for a response. Please try again.'
+    );
+  }
   if (status === 504 || code === 'AI_SERVICE_TIMEOUT') {
     return (
       baseMessage ||
@@ -243,18 +308,26 @@ function buildFriendlyErrorMessage(
 
 export interface ApiRequestOptions extends RequestInit {
   auth?: 'required' | 'optional' | 'none';
+  timeoutMs?: number;
 }
 
 /**
  * Executes a request against the BriefReady Express API (/api/*),
- * handling Supabase Bearer headers, FormData boundaries, JSON/non-JSON responses,
- * and the standard { success, data, meta } / { success: false, error } envelope.
+ * handling Supabase Bearer headers, FormData boundaries, configurable timeouts,
+ * JSON/non-JSON responses, and the standard { success, data, meta } / { success: false, error } envelope.
  */
 export async function apiRequest<T, M = unknown>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<{ data: T; meta?: M }> {
-  const { auth = 'none', headers: customHeaders, body, ...restInit } = options;
+  const {
+    auth = 'none',
+    headers: customHeaders,
+    body,
+    timeoutMs,
+    signal: externalSignal,
+    ...restInit
+  } = options;
   const headers = new Headers(customHeaders);
 
   if (auth === 'required') {
@@ -272,37 +345,80 @@ export async function apiRequest<T, M = unknown>(
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${getApiBaseUrl()}${normalizedPath}`;
+  const effectiveTimeoutMs = resolveRequestTimeoutMs(normalizedPath, timeoutMs);
+  const controller = new AbortController();
+  let didTimeout = false;
 
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      ...restInit,
-      headers,
-      body,
-    });
-  } catch {
-    throw new ApiError(
-      0,
-      'NETWORK_ERROR',
-      'Unable to reach the BriefReady backend server. Verify the backend is running or check VITE_API_BASE_URL.'
-    );
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
 
+  const timeoutId = globalThis.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, effectiveTimeoutMs);
+
+  let response: Response;
   let rawText = '';
+
   try {
-    rawText = await response.text();
-  } catch {
-    throw new ApiError(
-      response.status,
-      'NETWORK_READ_ERROR',
-      buildFriendlyErrorMessage(
-        response.status,
-        `HTTP_${response.status}`,
-        undefined,
-        undefined,
+    try {
+      response = await fetch(url, {
+        ...restInit,
+        headers,
+        body,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const abortErr = buildTimeoutOrAbortError(
+        error,
+        didTimeout,
+        effectiveTimeoutMs,
         normalizedPath
-      )
-    );
+      );
+      if (abortErr) throw abortErr;
+      throw new ApiError(
+        0,
+        'NETWORK_ERROR',
+        'Unable to reach the BriefReady backend server. Verify the backend is running or check VITE_API_BASE_URL.'
+      );
+    }
+
+    try {
+      rawText = await response.text();
+    } catch (error) {
+      const abortErr = buildTimeoutOrAbortError(
+        error,
+        didTimeout,
+        effectiveTimeoutMs,
+        normalizedPath
+      );
+      if (abortErr) throw abortErr;
+      throw new ApiError(
+        response.status,
+        'NETWORK_READ_ERROR',
+        buildFriendlyErrorMessage(
+          response.status,
+          `HTTP_${response.status}`,
+          undefined,
+          undefined,
+          normalizedPath
+        )
+      );
+    }
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   let payload: ApiEnvelope<T, M> | null = null;

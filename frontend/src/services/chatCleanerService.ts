@@ -1,4 +1,4 @@
-import { ApiError, apiRequest } from '@/services/apiClient';
+import { ApiError, apiRequest, sanitizeOptionalMetadata } from '@/services/apiClient';
 import type {
   BackendCleanChatResponse,
   CleanChatRequestPayload,
@@ -6,7 +6,7 @@ import type {
 } from '@/types/chatCleaner';
 
 export const MIN_CHAT_CONVERSATION_LENGTH = 15;
-export const MAX_CHAT_CONVERSATION_LENGTH = 50000;
+export const MAX_CHAT_CONVERSATION_LENGTH = 40000;
 
 function mapBackendChatResponse(data: BackendCleanChatResponse): CleanedChatResult {
   return {
@@ -37,6 +37,7 @@ function mapBackendChatResponse(data: BackendCleanChatResponse): CleanedChatResu
       badge: [item.category, item.isExplicit === false ? 'Implicit' : 'Explicit']
         .filter(Boolean)
         .join(' · '),
+      quote: item.sourceQuote,
     })),
     constraints: (data.constraints ?? []).map((item, idx) => ({
       id: `con-${idx + 1}`,
@@ -104,9 +105,13 @@ export async function cleanClientConversation(
     sourceType: payload.sourceType,
   };
 
-  if (payload.projectTitle?.trim()) requestBody.projectTitle = payload.projectTitle.trim();
-  if (payload.clientName?.trim()) requestBody.clientName = payload.clientName.trim();
-  if (payload.projectType?.trim()) requestBody.projectType = payload.projectType.trim();
+  const projectTitle = sanitizeOptionalMetadata(payload.projectTitle, 160);
+  const clientName = sanitizeOptionalMetadata(payload.clientName, 120);
+  const projectType = sanitizeOptionalMetadata(payload.projectType, 80);
+
+  if (projectTitle) requestBody.projectTitle = projectTitle;
+  if (clientName) requestBody.clientName = clientName;
+  if (projectType) requestBody.projectType = projectType;
 
   const { data } = await apiRequest<BackendCleanChatResponse>('/api/chat/clean', {
     method: 'POST',

@@ -1,5 +1,5 @@
 import { buildMockAnalysis } from '@/data/mockAnalysis';
-import { ApiError, apiRequest } from '@/services/apiClient';
+import { ApiError, apiRequest, sanitizeOptionalMetadata } from '@/services/apiClient';
 import type {
   AnalysisResult,
   ClarificationQuestion,
@@ -10,9 +10,72 @@ import type {
   TechRecommendation,
   VaguenessIndicator,
 } from '@/types/brief';
+import type {
+  BriefInputSource,
+  VoiceAnalysisMetadata,
+} from '@/types/voice';
 
 export const MIN_ANALYZE_REQUEST_LENGTH = 20;
 export const MAX_ANALYZE_REQUEST_LENGTH = 15000;
+export const MAX_ADDITIONAL_CONTEXT_LENGTH = 5000;
+export const ADDITIONAL_CONTEXT_SEPARATOR = '\n\nAdditional context:\n';
+
+export function getCombinedAnalyzeLength(
+  rawRequest: string,
+  additionalContext?: string
+): number {
+  const trimmedRequest = rawRequest.trim();
+  if (!trimmedRequest) return 0;
+  const trimmedContext = additionalContext?.trim();
+  if (!trimmedContext) return trimmedRequest.length;
+  return (
+    trimmedRequest.length +
+    ADDITIONAL_CONTEXT_SEPARATOR.length +
+    trimmedContext.length
+  );
+}
+
+export function getMaxRawRequestLengthForContext(
+  additionalContext?: string
+): number {
+  const trimmedContext = additionalContext?.trim();
+  if (!trimmedContext) return MAX_ANALYZE_REQUEST_LENGTH;
+  return Math.max(
+    0,
+    MAX_ANALYZE_REQUEST_LENGTH -
+      ADDITIONAL_CONTEXT_SEPARATOR.length -
+      trimmedContext.length
+  );
+}
+
+export function buildAnalyzeLimitMessage(
+  rawRequest: string,
+  additionalContext?: string,
+  subjectLabel = 'Project request'
+): string {
+  const trimmedRequest = rawRequest.trim();
+  const trimmedContext = additionalContext?.trim();
+  const combinedLength = getCombinedAnalyzeLength(trimmedRequest, trimmedContext);
+  if (!trimmedContext) {
+    return `${subjectLabel} exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmedRequest.length.toLocaleString()} characters). Please shorten it before analyzing.`;
+  }
+  if (trimmedContext.length > MAX_ADDITIONAL_CONTEXT_LENGTH) {
+    return `Additional context exceeds the ${MAX_ADDITIONAL_CONTEXT_LENGTH.toLocaleString()}-character limit (${trimmedContext.length.toLocaleString()} characters). Please shorten it before analyzing.`;
+  }
+  const maxRawLength = getMaxRawRequestLengthForContext(trimmedContext);
+  const overBy = combinedLength - MAX_ANALYZE_REQUEST_LENGTH;
+  return `${subjectLabel} plus additional context reaches ${combinedLength.toLocaleString()} characters, exceeding the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit by ${overBy.toLocaleString()} characters (max ${maxRawLength.toLocaleString()} request characters with this context). Please shorten it before analyzing.`;
+}
+
+const HIGHLIGHT_CATEGORY_MAP: Record<
+  BackendBriefIntelligence['evidenceHighlights'][number]['tagType'],
+  HighlightSpan['category']
+> = {
+  confirmed: 'confirmed',
+  unclear: 'unclear',
+  vagueness: 'vagueness',
+  contradiction: 'contradiction',
+};
 
 interface BackendEvidenceItem {
   quote: string;
@@ -170,6 +233,10 @@ export interface AnalyzeRequestOptions {
   clientName?: string;
   projectType?: string;
   additionalContext?: string;
+  inputSource?: BriefInputSource;
+  voiceMetadata?: VoiceAnalysisMetadata;
+  /** Internal UI baseline to recompute wasTranscriptEdited if edited in Request Editor. */
+  voiceTranscriptBaseline?: string | null;
 }
 
 /**
@@ -182,6 +249,7 @@ export async function analyzeProjectRequest(
   options: AnalyzeRequestOptions = {}
 ): Promise<AnalysisResult> {
   const trimmedRequest = rawRequest.trim();
+  const trimmedContext = options.additionalContext?.trim();
 
   if (trimmedRequest.length < MIN_ANALYZE_REQUEST_LENGTH) {
     throw new ApiError(
@@ -191,11 +259,14 @@ export async function analyzeProjectRequest(
     );
   }
 
-  if (trimmedRequest.length > MAX_ANALYZE_REQUEST_LENGTH) {
+  if (
+    (trimmedContext && trimmedContext.length > MAX_ADDITIONAL_CONTEXT_LENGTH) ||
+    getCombinedAnalyzeLength(trimmedRequest, trimmedContext) > MAX_ANALYZE_REQUEST_LENGTH
+  ) {
     throw new ApiError(
       400,
       'AI_INPUT_VALIDATION_ERROR',
-      `Project request exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmedRequest.length.toLocaleString()} characters). Please shorten it before analyzing.`
+      buildAnalyzeLimitMessage(trimmedRequest, trimmedContext)
     );
   }
 
@@ -207,12 +278,38 @@ export async function analyzeProjectRequest(
   const requestBody: Record<string, unknown> = {
     rawRequest: trimmedRequest,
     save: false,
+    inputSource: options.inputSource ?? 'text',
   };
-  if (options.projectTitle?.trim()) requestBody.projectTitle = options.projectTitle.trim();
-  if (options.clientName?.trim()) requestBody.clientName = options.clientName.trim();
-  if (options.projectType?.trim()) requestBody.projectType = options.projectType.trim();
-  if (options.additionalContext?.trim()) {
-    requestBody.additionalContext = options.additionalContext.trim();
+  const projectTitle = sanitizeOptionalMetadata(options.projectTitle, 160);
+  const clientName = sanitizeOptionalMetadata(options.clientName, 120);
+  const projectType = sanitizeOptionalMetadata(options.projectType, 80);
+
+  if (projectTitle) requestBody.projectTitle = projectTitle;
+  if (clientName) requestBody.clientName = clientName;
+  if (projectType) requestBody.projectType = projectType;
+  if (trimmedContext) {
+    requestBody.additionalContext = trimmedContext;
+  }
+  if (requestBody.inputSource === 'voice_transcript' && options.voiceMetadata) {
+    const sanitizedVoiceMeta: VoiceAnalysisMetadata = {};
+    if (typeof options.voiceMetadata.wasTranscriptEdited === 'boolean') {
+      sanitizedVoiceMeta.wasTranscriptEdited = options.voiceMetadata.wasTranscriptEdited;
+    }
+    const normalizedLang = sanitizeOptionalMetadata(options.voiceMetadata.language, 20);
+    if (normalizedLang) {
+      sanitizedVoiceMeta.language = normalizedLang;
+    }
+    if (
+      typeof options.voiceMetadata.durationSeconds === 'number' &&
+      Number.isFinite(options.voiceMetadata.durationSeconds) &&
+      options.voiceMetadata.durationSeconds >= 0 &&
+      options.voiceMetadata.durationSeconds <= 7200
+    ) {
+      sanitizedVoiceMeta.durationSeconds = options.voiceMetadata.durationSeconds;
+    }
+    if (Object.keys(sanitizedVoiceMeta).length > 0) {
+      requestBody.voiceMetadata = sanitizedVoiceMeta;
+    }
   }
 
   const { data } = await apiRequest<BackendAnalyzeData>('/api/briefs/analyze', {
@@ -267,12 +364,7 @@ function mapIntelligenceToUiResult(
     .map((h, index) => ({
       id: `${h.targetId}-${index}`,
       quote: h.quote,
-      category:
-        h.tagType === 'confirmed'
-          ? 'confirmed'
-          : h.tagType === 'unclear'
-            ? 'unclear'
-            : 'contradiction',
+      category: HIGHLIGHT_CATEGORY_MAP[h.tagType] ?? 'unclear',
       label: h.label,
       note: 'Verified verbatim quote from original client request.',
     }));

@@ -50,6 +50,7 @@ export function ProjectBriefEditor({ analysis }: ProjectBriefEditorProps) {
   const {
     initialBriefSnapshot,
     activeSavedProject,
+    isViewingHistoricalVersion,
     isSavingProject,
     updateBriefField,
     resetBriefDraft,
@@ -80,7 +81,9 @@ export function ProjectBriefEditor({ analysis }: ProjectBriefEditorProps) {
                 <CardTitle className="text-base font-semibold text-[#101B35]">
                   Generated Project Brief
                 </CardTitle>
-                <Badge variant="teal">Editable</Badge>
+                <Badge variant={isViewingHistoricalVersion ? 'unclear' : 'teal'}>
+                  {isViewingHistoricalVersion ? 'Historical View' : 'Editable'}
+                </Badge>
                 {isModified && <Badge variant="unclear">Edited</Badge>}
               </div>
               <CardDescription className="text-xs sm:text-sm">
@@ -129,7 +132,7 @@ export function ProjectBriefEditor({ analysis }: ProjectBriefEditorProps) {
               Reset Draft
             </Button>
 
-            {activeSavedProject && (
+            {activeSavedProject && !isViewingHistoricalVersion && (
               <Button
                 type="button"
                 variant="outline"
