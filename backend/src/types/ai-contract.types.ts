@@ -7,6 +7,14 @@ export type ApprovalStatus =
   | 'approved'
   | 'rejected';
 
+export type BriefInputSource = 'text' | 'voice_transcript' | 'cleaned_chat';
+
+export interface VoiceMetadataInput {
+  wasTranscriptEdited?: boolean;
+  language?: string;
+  durationSeconds?: number;
+}
+
 /**
  * Input sent from BriefReady backend to Honnushree's AI requirement intelligence module.
  */
@@ -16,6 +24,8 @@ export interface AiAnalysisInput {
   clientName?: string;
   projectType?: string;
   additionalContext?: string;
+  inputSource?: BriefInputSource;
+  voiceMetadata?: VoiceMetadataInput;
 }
 
 export interface AiExtractedRequirement {

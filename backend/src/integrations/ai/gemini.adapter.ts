@@ -10,6 +10,7 @@ import type {
   PriorityLevel,
 } from '../../types/ai-contract.types';
 import { AppError } from '../../utils/app-error';
+import { mapSerializedAiErrorToAppError } from './ai-error.mapper';
 import { aiAnalysisResultSchema, type DetailedAiAnalyzer } from './ai.interface';
 
 /**
@@ -54,14 +55,11 @@ export class GeminiBriefAiAdapter implements DetailedAiAnalyzer {
         clientName: input.clientName?.trim().slice(0, 120) || undefined,
       projectTitle: input.projectTitle?.trim().slice(0, 120) || undefined,
       },
+      ...(input.inputSource ? { inputSource: input.inputSource } : {}),
+      ...(input.voiceMetadata ? { voiceMetadata: input.voiceMetadata } : {}),
     });
     if (!response.success) {
-      throw new AppError(
-        response.error.statusCodeHint,
-        response.error.code,
-        response.error.message,
-        response.error.details ? { issues: response.error.details } : undefined
-      );
+      throw mapSerializedAiErrorToAppError(response.error);
     }
 
     const mapped = mapBriefAnalysisToContract(response.data);
