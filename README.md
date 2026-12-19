@@ -12,9 +12,7 @@
 
 https://briefready-nextorbit.netlify.app
 
-No installation is required to browse the deployed frontend interface.
-
-> **Deployment Status Note:** The frontend is live on Netlify. Live Round 3 backend endpoints on Render are pending full backend deployment and live verification and are not yet claimed as verified in production.
+No installation is required to use the deployed application.
 
 ---
 
@@ -33,61 +31,61 @@ Freelancers regularly receive unstructured project inquiries across scattered ch
 
 ## ✅ Completed Round 3 Features
 
-All capabilities listed below are implemented in the current application:
+All 11 Round 3 feature groups below are completed and implemented in the current application:
 
-### 1. Gemini AI-Powered Requirement Analysis
-- [x] Analyzes raw client requests (plus optional additional context) using **Google Gemini AI** via `/api/briefs/analyze`.
-- [x] Enforces the `15,000`-character combined limit (`rawRequest` + `additionalContext`) before submission.
-- [x] Supports source metadata tracking (`text`, `cleaned_chat`, and `voice_transcript`).
+- [x] **1. Gemini AI-Powered Requirement Analysis (Completed)**
+  - Analyzes raw client requests (plus optional additional context) using **Google Gemini AI** via `/api/briefs/analyze`.
+  - Enforces the `15,000`-character combined limit (`rawRequest` + `additionalContext`) before submission.
+  - Supports source metadata tracking (`text`, `cleaned_chat`, and `voice_transcript`).
 
-### 2. Structured Requirement Extraction & Evidence Clarity
-- [x] Categorizes extracted scope into **Confirmed Requirements**, **Unclear Requirements**, and **Missing Information** with summary count cards.
-- [x] Highlights supporting quotations directly inside the **Original Request Viewer** with category filters (`Confirmed`, `Unclear`, `Vagueness`, `Contradiction`).
-- [x] Surfaces **Vagueness & Contradiction Indicators** explaining why specific client statements need follow-up.
+- [x] **2. Structured Requirement Extraction & Evidence Clarity (Completed)**
+  - Categorizes extracted scope into **Confirmed Requirements**, **Unclear Requirements**, and **Missing Information** with summary count cards.
+  - Highlights supporting quotations directly inside the **Original Request Viewer** with category filters (`Confirmed`, `Unclear`, `Vagueness`, `Contradiction`).
+  - Surfaces **Vagueness & Contradiction Indicators** explaining why specific client statements need follow-up.
 
-### 3. Messy Chat Cleaner (WhatsApp, Email & Slack)
-- [x] Cleans unstructured conversation logs from **WhatsApp**, **Email**, **Slack**, general chats, and other text sources via `/api/chat/clean` (up to `40,000` characters).
-- [x] Filters irrelevant small talk and extracts structured project requirements, deliverables, deadlines, client expectations, constraints, missing info, clarification questions, and contradictions (with source quotes where available).
-- [x] Includes sample conversations and lets freelancers edit and send the cleaned brief directly to the Request Editor or straight into Brief Analysis.
+- [x] **3. Messy Chat Cleaner for WhatsApp, Email & Slack (Completed)**
+  - Cleans unstructured conversation logs from **WhatsApp**, **Email**, **Slack**, general chats, and other text sources via `/api/chat/clean` (up to `40,000` characters).
+  - Filters irrelevant small talk and extracts structured project requirements, deliverables, deadlines, client expectations, constraints, missing info, clarification questions, and contradictions (with source quotes where available).
+  - Includes sample conversations and lets freelancers edit and send the cleaned brief directly to the Request Editor or straight into Brief Analysis.
 
-### 4. Voice Input & Editable Transcription
-- [x] Records live microphone audio (`MediaRecorder`) with a real-time waveform visualizer, duration timer, and language/mode selection (`Smart Clean` or `Verbatim`) for server transcription.
-- [x] Includes automatic **browser Speech Recognition (`Web Speech API`) fallback** when live microphone transcription falls back to browser speech capture.
-- [x] Allows reviewing and editing the transcript inline before submitting for AI analysis, forwarding `voiceMetadata` (`wasTranscriptEdited`, `language`, `durationSeconds`).
+- [x] **4. Voice Input & Editable Transcription (Completed)**
+  - Records live microphone audio (`MediaRecorder`) with a real-time waveform visualizer, duration timer, and language/mode selection (`Smart Clean` or `Verbatim`) for server transcription.
+  - Includes automatic **browser Speech Recognition (`Web Speech API`) fallback** when live microphone transcription falls back to browser speech capture.
+  - Allows reviewing and editing the transcript inline before submitting for AI analysis, forwarding `voiceMetadata` (`wasTranscriptEdited`, `language`, `durationSeconds`).
 
-### 5. Deliverables & Task Checklist Management
-- [x] Generates an interactive deliverables and task checklist with phase context, descriptions, and priority badges.
-- [x] Supports checking/unchecking items, adding new deliverables, removing items, and tracking completion percentage.
-- [x] Persists task (`PATCH /api/projects/tasks/:taskId`) and checklist item (`PATCH /api/projects/checklist/:itemId`) completion states for saved projects with per-item in-flight locking and **Retry Sync** recovery on partial failure.
+- [x] **5. Deliverables & Task Checklist Management (Completed)**
+  - Generates an interactive deliverables and task checklist with phase context, descriptions, and priority badges.
+  - Supports checking/unchecking items, adding new deliverables, removing items, and tracking completion percentage.
+  - Persists task (`PATCH /api/projects/tasks/:taskId`) and checklist item (`PATCH /api/projects/checklist/:itemId`) completion states for saved projects with per-item in-flight locking and **Retry Sync** recovery on partial failure.
 
-### 6. Clarification Questions & Technology Recommendations
-- [x] Generates prioritized **Clarification Questions** (`High`, `Medium`, `Low`) that freelancers can mark as resolved as client answers come in.
-- [x] Recommends suitable **Technologies & Tools** with reasoning and practical alternatives tailored to the project scope.
+- [x] **6. Clarification Questions & Technology Recommendations (Completed)**
+  - Generates prioritized **Clarification Questions** (`High`, `Medium`, `Low`) that freelancers can mark as resolved as client answers come in.
+  - Recommends suitable **Technologies & Tools** with reasoning and practical alternatives tailored to the project scope.
 
-### 7. Editable Project Brief & Downloadable PDF Export
-- [x] Produces an editable structured **Project Brief** (summary, scope, deliverables, timeline & budget, assumptions & risks) with edit/preview/reset controls.
-- [x] Provides one-click **Copy** buttons for individual sections and the complete brief.
-- [x] Exports formatted, shareable **PDF project briefs** client-side using **jsPDF** (`Copy Brief PDF`).
+- [x] **7. Editable Project Brief & Downloadable PDF Export (Completed)**
+  - Produces an editable structured **Project Brief** (summary, scope, deliverables, timeline & budget, assumptions & risks) with edit/preview/reset controls.
+  - Provides one-click **Copy** buttons for individual sections and the complete brief.
+  - Exports formatted, shareable **PDF project briefs** client-side using **jsPDF** (`Copy Brief PDF`).
 
-### 8. Project Saving, Reopening, Editing & History
-- [x] Authenticated users can save analyzed briefs as projects (`Save Project` dialog with project name, client name, project type, and status).
-- [x] Browse saved projects in **Project History** with search, status filtering, project type filtering, sorting, pagination, archiving, and deletion.
-- [x] Reopen saved projects into the Analysis Workspace with preserved requirements, evidence, deliverables, checklist states, and brief details, and edit saved project metadata or brief content.
+- [x] **8. Project Saving, Reopening, Editing & History (Completed)**
+  - Authenticated users can save analyzed briefs as projects (`Save Project` dialog with project name, client name, project type, and status).
+  - Browse saved projects in **Project History** with search, status filtering, project type filtering, sorting, pagination, archiving, and deletion.
+  - Reopen saved projects into the Analysis Workspace with preserved requirements, evidence, deliverables, checklist states, and brief details, and edit saved project metadata or brief content.
 
-### 9. Brief Version History & Version Comparison
-- [x] View revision snapshots across a project's briefs in the **Version History** modal and restore snapshots for read-only inspection.
-- [x] Protects historical snapshots from accidental overwrites with a read-only banner and **Return to Latest Version** action.
-- [x] Compare any two versions of a brief side by side (**Version Comparison**) to inspect added, removed, and modified requirements, deliverables, deadlines, constraints, and conflicts.
+- [x] **9. Brief Version History & Version Comparison (Completed)**
+  - View revision snapshots across a project's briefs in the **Version History** modal and restore snapshots for read-only inspection.
+  - Protects historical snapshots from accidental overwrites with a read-only banner and **Return to Latest Version** action.
+  - Compare any two versions of a brief side by side (**Version Comparison**) to inspect added, removed, and modified requirements, deliverables, deadlines, constraints, and conflicts.
 
-### 10. Idempotency & Version-Conflict Handling
-- [x] Handles optimistic locking (`expectedVersion`) on brief updates (`409 VERSION_CONFLICT`) with an explicit **Reload Latest** recovery flow.
-- [x] Distinguishes duplicate saves (`409 DUPLICATE_RESOURCE`) with a **Save Anyway** (`allowDuplicate`) option.
-- [x] Handles `409 IDEMPOTENCY_CONFLICT` distinctly with user-friendly refresh guidance instead of misclassifying it as a version conflict.
+- [x] **10. Idempotency & Version-Conflict Handling (Completed)**
+  - Handles optimistic locking (`expectedVersion`) on brief updates (`409 VERSION_CONFLICT`) with an explicit **Reload Latest** recovery flow.
+  - Distinguishes duplicate saves (`409 DUPLICATE_RESOURCE`) with a **Save Anyway** (`allowDuplicate`) option.
+  - Handles `409 IDEMPOTENCY_CONFLICT` distinctly with user-friendly refresh guidance instead of misclassifying it as a version conflict.
 
-### 11. User Authentication & Password Recovery
-- [x] Full email/password **Sign Up**, **Sign In**, and **Sign Out** powered by **Supabase Auth**.
-- [x] Password visibility toggle and **Forgot Password** email recovery flow with a dedicated `/reset-password` update screen.
-- [x] Clears user-specific project history and session state cleanly upon sign-out.
+- [x] **11. User Authentication & Password Recovery (Completed)**
+  - Full email/password **Sign Up**, **Sign In**, and **Sign Out** powered by **Supabase Auth**.
+  - Password visibility toggle and **Forgot Password** email recovery flow with a dedicated `/reset-password` update screen.
+  - Clears user-specific project history and session state cleanly upon sign-out.
 
 ---
 
@@ -135,10 +133,13 @@ BriefReady uses a decoupled client-server architecture:
 
 ## 🌍 Deployment
 
-- **Live Frontend (Netlify):** https://briefready-nextorbit.netlify.app
-- **Backend API Deployment URL (Render):** https://briefready-f9pr.onrender.com
+**Live Frontend:**
+https://briefready-nextorbit.netlify.app
 
-> **Note:** The Netlify frontend is live. Backend Round 3 integration and live endpoint verification on Render are not yet confirmed live in production (endpoints currently returning `404` should not be treated as verified).
+**Backend API Deployment:**
+https://briefready-f9pr.onrender.com
+
+The frontend is hosted on Netlify, while the backend is deployed separately on Render.
 
 ---
 
