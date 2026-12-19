@@ -238,7 +238,7 @@ describe('Phase 2A: Repository JS fallback progress preservation & partial PATCH
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     db = createMockDatabase();
-    const app = createTestServer(db, 'pgrst202');
+    const app = createTestServer(db, 'none');
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => resolve());
     });
@@ -383,7 +383,7 @@ describe('Phase 2A: Repository JS fallback progress preservation & partial PATCH
     assert.equal(clearedDelBody.data.deliverables.length, 0);
   });
 
-  it('reorders items, edits content, adds new items with defaults, removes deleted items, and keeps version snapshots accurate (exercising PGRST202 fallback)', async () => {
+  it('reorders items, edits content, adds new items with defaults, removes deleted items, and keeps version snapshots accurate (exercising in-memory JS repository path)', async () => {
     const seeded = await seedProjectWithCompletedItems(baseUrl);
 
     const patchRes = await fetch(`${baseUrl}/api/projects/${seeded.projectId}`, {
@@ -888,5 +888,193 @@ describe('Phase 2A: Repository JS fallback progress preservation & partial PATCH
     assert.equal(rpcParams.p_checklist[0].id, seededA.ndaCheckId.toUpperCase());
     assert.equal(rpcParams.p_checklist[1].id, undefined);
     assert.equal(rpcParams.p_checklist[2].id, undefined);
+  });
+
+  it('preserves other fields on task/checklist PATCH, enforces ownership, and supports idempotent retry', async () => {
+    const seeded = await seedProjectWithCompletedItems(baseUrl);
+
+    // 1) Task status-only update preserves title, description, acceptance_criteria, priority, estimated_effort, due_date
+    const taskStatusRes = await fetch(`${baseUrl}/api/projects/tasks/${seeded.authTaskId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({ status: 'in_progress' }),
+    });
+    assert.equal(taskStatusRes.status, 200);
+    const taskStatusBody = (await taskStatusRes.json()) as any;
+    assert.equal(taskStatusBody.data.status, 'in_progress');
+    assert.equal(taskStatusBody.data.title, 'Auth Module');
+    assert.equal(taskStatusBody.data.description, 'Phase: Engineering');
+    assert.deepEqual(taskStatusBody.data.acceptance_criteria, ['Sign in works']);
+    assert.equal(taskStatusBody.data.priority, 'critical');
+    assert.equal(taskStatusBody.data.estimated_effort, '1 week');
+    assert.equal(taskStatusBody.data.due_date, '2027-04-01T12:00:00.000Z');
+
+    // 2) Checklist isCompleted update preserves label, category, is_required (and retries idempotently)
+    for (const _attempt of [1, 2]) {
+      const checkRes = await fetch(`${baseUrl}/api/projects/checklist/${seeded.ndaCheckId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-user-a',
+        },
+        body: JSON.stringify({ isCompleted: false }),
+      });
+      assert.equal(checkRes.status, 200);
+      const checkBody = (await checkRes.json()) as any;
+      assert.equal(checkBody.data.is_completed, false);
+      assert.equal(checkBody.data.label, 'Sign NDA');
+      assert.equal(checkBody.data.category, 'Legal');
+      assert.equal(checkBody.data.is_required, true);
+    }
+
+    // 3) Non-owner cannot PATCH User A's task or checklist item
+    const nonOwnerTaskRes = await fetch(`${baseUrl}/api/projects/tasks/${seeded.authTaskId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-b',
+      },
+      body: JSON.stringify({ status: 'blocked' }),
+    });
+    assert.equal(nonOwnerTaskRes.status, 404);
+
+    const nonOwnerCheckRes = await fetch(`${baseUrl}/api/projects/checklist/${seeded.ndaCheckId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-b',
+      },
+      body: JSON.stringify({ isCompleted: true }),
+    });
+    assert.equal(nonOwnerCheckRes.status, 404);
+
+    // Verify User A's state remained untouched after cross-owner attempts
+    const detailRes = await fetch(`${baseUrl}/api/projects/${seeded.projectId}`, {
+      headers: { Authorization: 'Bearer token-user-a' },
+    });
+    const detailBody = (await detailRes.json()) as any;
+    assert.equal(
+      detailBody.data.tasks.find((t: any) => t.id === seeded.authTaskId)?.status,
+      'in_progress'
+    );
+    assert.equal(
+      detailBody.data.checklist.find((c: any) => c.id === seeded.ndaCheckId)?.is_completed,
+      false
+    );
+  });
+
+  it('reconciles duplicate-named tasks and checklist items FIFO via HTTP PATCH while handling extra additions cleanly', async () => {
+    const saveRes = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        projectTitle: 'Duplicate FIFO Portal',
+        rawRequest: 'Build two API endpoints and two repeated checklist reviews.',
+        structuredAnalysis: {
+          ...INITIAL_ANALYSIS,
+          deliverables: [
+            {
+              title: 'API Integration',
+              description: 'First integration phase',
+              acceptanceCriteria: ['Auth webhook works'],
+            },
+            {
+              title: 'API Integration',
+              description: 'Second integration phase',
+              acceptanceCriteria: ['Billing webhook works'],
+            },
+          ],
+          checklist: [
+            { label: 'Security Review', category: 'Backend', isRequired: true },
+            { label: 'Security Review', category: 'Frontend', isRequired: true },
+          ],
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 201);
+    const saved = (await saveRes.json()) as any;
+    const briefId = saved.data.brief.id as string;
+    const task1Id = saved.data.brief.deliverables[0].id as string;
+    const task2Id = saved.data.brief.deliverables[1].id as string;
+    const check1Id = saved.data.brief.checklist[0].id as string;
+    const check2Id = saved.data.brief.checklist[1].id as string;
+
+    // Distinct progress states on the two duplicate-named items
+    await fetch(`${baseUrl}/api/projects/tasks/${task1Id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({ status: 'done', priority: 'critical' }),
+    });
+    await fetch(`${baseUrl}/api/projects/tasks/${task2Id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({ status: 'in_progress', priority: 'high' }),
+    });
+    await fetch(`${baseUrl}/api/projects/checklist/${check1Id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({ isCompleted: true }),
+    });
+
+    // Update via PATCH /api/briefs/:briefId with whitespace/case variation + a 3rd same-named item
+    const patchRes = await fetch(`${baseUrl}/api/briefs/${briefId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        deliverables: [
+          {
+            title: '  api   integration ',
+            description: 'First integration phase updated',
+            acceptanceCriteria: ['Auth webhook works'],
+          },
+          {
+            title: 'API Integration',
+            description: 'Second integration phase updated',
+            acceptanceCriteria: ['Billing webhook works'],
+          },
+          {
+            title: 'API Integration',
+            description: 'Third brand-new integration phase',
+            acceptanceCriteria: ['Analytics webhook works'],
+          },
+        ],
+        checklist: [
+          { label: ' security   review ', category: 'Backend', isRequired: true },
+          { label: 'Security Review', category: 'Frontend', isRequired: false },
+          { label: 'Security Review', category: 'Infra', isRequired: true },
+        ],
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = (await patchRes.json()) as any;
+    assert.equal(patched.data.deliverables.length, 3);
+    assert.equal(patched.data.checklist.length, 3);
+
+    const t1 = patched.data.deliverables.find((t: any) => t.id === task1Id);
+    const t2 = patched.data.deliverables.find((t: any) => t.id === task2Id);
+    const t3 = patched.data.deliverables.find((t: any) => t.id !== task1Id && t.id !== task2Id);
+    assert.equal(t1.status, 'done');
+    assert.equal(t1.priority, 'critical');
+    assert.equal(t2.status, 'in_progress');
+    assert.equal(t2.priority, 'high');
+    assert.equal(t3.status, 'todo');
+    assert.equal(t3.priority, 'medium');
+
+    const c1 = patched.data.checklist.find((c: any) => c.id === check1Id);
+    const c2 = patched.data.checklist.find((c: any) => c.id === check2Id);
+    const c3 = patched.data.checklist.find((c: any) => c.id !== check1Id && c.id !== check2Id);
+    assert.equal(c1.is_completed, true);
+    assert.equal(c2.is_completed, false);
+    assert.equal(c3.is_completed, false);
   });
 });

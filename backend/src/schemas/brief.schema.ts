@@ -86,6 +86,141 @@ export const checklistItemsArraySchema = withUniqueItemIds(
   'checklist item'
 );
 
+export const verifiedEvidenceRecordSchema = z
+  .object({
+    quote: z.string().min(1),
+    contextNote: z.string().optional(),
+    exactMatch: z.boolean().optional(),
+    normalizedMatch: z.boolean().optional(),
+    quoteVerified: z.boolean(),
+    startIndex: z.number().int().nonnegative().nullable().optional(),
+    endIndex: z.number().int().nonnegative().nullable().optional(),
+  })
+  .passthrough();
+
+export const intelligenceMetaSchema = z
+  .object({
+    analysisId: z.string().min(1),
+    analyzedAt: z.string().min(1),
+    modelUsed: z.string().min(1),
+    inputWordCount: z.number().int().nonnegative().optional(),
+    totalQuotesChecked: z.number().int().nonnegative().optional(),
+    verifiedQuotesCount: z.number().int().nonnegative().optional(),
+    verifiedQuoteRate: z.number().min(0).max(1),
+    tokenUsage: z
+      .object({
+        promptTokens: z.number().int().nonnegative(),
+        outputTokens: z.number().int().nonnegative(),
+        thoughtsTokens: z.number().int().nonnegative().optional(),
+        totalTokens: z.number().int().nonnegative(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const intelligenceConfirmedRequirementSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    description: z.string().min(1),
+    category: z.string().min(1).optional(),
+    priority: z.string().min(1).optional(),
+    isExplicitlyStated: z.boolean().optional(),
+    evidence: z.array(verifiedEvidenceRecordSchema).optional(),
+  })
+  .passthrough();
+
+export const intelligenceUnclearRequirementSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    description: z.string().min(1),
+    ambiguityReason: z.string().optional(),
+    assumptionRisk: z.string().optional(),
+    evidence: z.array(verifiedEvidenceRecordSchema).optional(),
+    relatedQuestionIds: z.array(z.string()).optional(),
+    demotedFromConfirmed: z.boolean().optional(),
+  })
+  .passthrough();
+
+export const intelligenceContradictionStatementSchema = z
+  .object({
+    quote: z.string().min(1),
+    interpretation: z.string().min(1),
+    exactMatch: z.boolean().optional(),
+    normalizedMatch: z.boolean().optional(),
+    quoteVerified: z.boolean(),
+    startIndex: z.number().int().nonnegative().nullable().optional(),
+    endIndex: z.number().int().nonnegative().nullable().optional(),
+  })
+  .passthrough();
+
+export const intelligenceContradictionSchema = z
+  .object({
+    id: z.string().min(1),
+    conflictType: z.string().min(1),
+    summary: z.string().min(1),
+    severity: z.string().min(1),
+    statementA: intelligenceContradictionStatementSchema,
+    statementB: intelligenceContradictionStatementSchema,
+    resolutionNeeded: z.string().min(1),
+  })
+  .passthrough();
+
+export const intelligenceHighlightSchema = z
+  .object({
+    quote: z.string().min(1),
+    exactMatch: z.boolean().optional(),
+    normalizedMatch: z.boolean().optional(),
+    quoteVerified: z.literal(true),
+    startIndex: z.number().int().nonnegative(),
+    endIndex: z.number().int().nonnegative(),
+    tagType: z.enum(['confirmed', 'unclear', 'vagueness', 'contradiction']),
+    targetId: z.string().min(1),
+    label: z.string().min(1),
+  })
+  .passthrough();
+
+export const intelligenceUnverifiedClaimWarningSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    sourceType: z.string().min(1),
+    quote: z.string(),
+    reason: z.string().min(1),
+  })
+  .passthrough();
+
+export const briefIntelligenceSchema = z
+  .object({
+    meta: intelligenceMetaSchema,
+    requirements: z
+      .object({
+        confirmed: z.array(intelligenceConfirmedRequirementSchema).default([]),
+        unclear: z.array(intelligenceUnclearRequirementSchema).default([]),
+      })
+      .passthrough(),
+    missingInformation: z.array(z.unknown()).optional(),
+    vaguenessFlags: z.array(z.unknown()).optional(),
+    contradictions: z.array(intelligenceContradictionSchema).optional(),
+    clarificationQuestions: z.array(z.unknown()).optional(),
+    projectBrief: z.record(z.string(), z.unknown()).optional(),
+    deliverablesChecklist: z.array(z.unknown()).optional(),
+    toolkitRecommendations: z.array(z.unknown()).optional(),
+    evidenceHighlights: z.array(intelligenceHighlightSchema).optional(),
+    unverifiedClaimWarnings: z.array(intelligenceUnverifiedClaimWarningSchema).default([]),
+    clarityScore: z
+      .object({
+        isSupportingMetric: z.boolean().optional(),
+        overallScore: z.number().min(0).max(100),
+        rating: z.string().min(1),
+        summary: z.string().min(1),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
 export const structuredBriefPayloadSchema = z.object({
   title: z.string().trim().min(2).max(200),
   summary: z.string().trim().min(10).max(5000),
@@ -110,6 +245,7 @@ export const structuredBriefPayloadSchema = z.object({
       })
     )
     .default([]),
+  intelligence: briefIntelligenceSchema.optional(),
 });
 
 /**
@@ -135,6 +271,7 @@ export const structuredBriefUpdatePayloadSchema = z.object({
   assumptions: z.array(z.string().trim().min(1)).optional(),
   openQuestions: z.array(z.string().trim().min(1)).optional(),
   risks: structuredBriefPayloadSchema.shape.risks.optional(),
+  intelligence: briefIntelligenceSchema.optional(),
 });
 
 export const briefInputSourceSchema = z.enum(['text', 'voice_transcript', 'cleaned_chat']);
@@ -209,6 +346,7 @@ export const updateBriefBodySchema = z
     requirements: z.array(extractedRequirementSchema).optional(),
     deliverables: deliverablesArraySchema.optional(),
     checklist: checklistItemsArraySchema.optional(),
+    intelligence: briefIntelligenceSchema.optional(),
     changeSummary: z.string().trim().min(1).max(300).optional(),
   })
   .refine(
@@ -253,6 +391,7 @@ export const compareBriefVersionsBodySchema = z
     path: ['currentVersion'],
   });
 
+export type BriefIntelligencePayload = z.infer<typeof briefIntelligenceSchema>;
 export type StructuredBriefPayload = z.infer<typeof structuredBriefPayloadSchema>;
 export type AnalyzeBriefInput = z.infer<typeof analyzeBriefBodySchema>;
 export type CreateBriefInput = z.infer<typeof createBriefBodySchema>;

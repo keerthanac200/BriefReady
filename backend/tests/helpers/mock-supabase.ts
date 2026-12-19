@@ -97,6 +97,11 @@ export function createMockSupabaseClient(db: MockDatabase, authUserId: string): 
       return this;
     }
 
+    is(col: string, value: unknown) {
+      this.filters.push((row) => (row[col] ?? null) === value);
+      return this;
+    }
+
     in(col: string, values: unknown[]) {
       const valueSet = new Set(values);
       this.filters.push((row) => valueSet.has(row[col]));
@@ -201,6 +206,31 @@ export function createMockSupabaseClient(db: MockDatabase, authUserId: string): 
                 error: { code: '23505', message: 'duplicate key value violates unique constraint' },
               };
             }
+            const hashVal = item.raw_request_hash ?? null;
+            const verVal = item.canonical_hash_version ?? null;
+            if ((hashVal === null) !== (verVal === null)) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message:
+                    'new row for relation "brief_versions" violates check constraint "brief_versions_provenance_pair_check"',
+                },
+              };
+            }
+            if (
+              verVal !== null &&
+              (typeof verVal !== 'number' || !Number.isInteger(verVal) || verVal < 1)
+            ) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message:
+                    'new row for relation "brief_versions" violates check constraint "brief_versions_canonical_hash_version_check"',
+                },
+              };
+            }
           }
           const tableDefaults: Row =
             this.tableName === 'tasks'
@@ -243,9 +273,88 @@ export function createMockSupabaseClient(db: MockDatabase, authUserId: string): 
           }
           return { data: [], error: null };
         }
+        if (this.tableName === 'brief_versions') {
+          for (const row of matched) {
+            const oldHash = row.raw_request_hash ?? null;
+            const oldVer = row.canonical_hash_version ?? null;
+            const nextHash =
+              patch.raw_request_hash !== undefined ? patch.raw_request_hash : oldHash;
+            const nextVer =
+              patch.canonical_hash_version !== undefined ? patch.canonical_hash_version : oldVer;
+
+            if ((nextHash === null) !== (nextVer === null)) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message:
+                    'new row for relation "brief_versions" violates check constraint "brief_versions_provenance_pair_check"',
+                },
+              };
+            }
+
+            if (
+              nextVer !== null &&
+              (typeof nextVer !== 'number' || !Number.isInteger(nextVer) || nextVer < 1)
+            ) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message:
+                    'new row for relation "brief_versions" violates check constraint "brief_versions_canonical_hash_version_check"',
+                },
+              };
+            }
+
+            const immutableFieldsUnchanged =
+              (patch.brief_id === undefined || patch.brief_id === row.brief_id) &&
+              (patch.project_id === undefined || patch.project_id === row.project_id) &&
+              (patch.owner_id === undefined || patch.owner_id === row.owner_id) &&
+              (patch.version === undefined || patch.version === row.version) &&
+              (patch.raw_request === undefined || patch.raw_request === row.raw_request) &&
+              (patch.title === undefined || patch.title === row.title);
+
+            const isValidV1Backfill =
+              row.version === 1 &&
+              oldHash === null &&
+              oldVer === null &&
+              immutableFieldsUnchanged &&
+              nextHash !== null &&
+              nextVer !== null;
+
+            if (row.version === 1 && !isValidV1Backfill) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message: 'Immutable version 1 brief_versions provenance cannot be modified',
+                },
+              };
+            }
+
+            if (
+              oldHash !== null &&
+              (nextHash !== oldHash || nextVer !== oldVer)
+            ) {
+              return {
+                data: null,
+                error: {
+                  code: '23514',
+                  message: 'Immutable brief_versions provenance cannot be modified',
+                },
+              };
+            }
+          }
+        }
+
         const now = new Date().toISOString();
         const updated = matched.map((row) => {
-          Object.assign(row, patch, { updated_at: patch.updated_at ?? now });
+          if (this.tableName === 'brief_versions' || this.tableName === 'approval_logs') {
+            Object.assign(row, patch);
+          } else {
+            Object.assign(row, patch, { updated_at: patch.updated_at ?? now });
+          }
           return this.projectRow(row);
         });
         if (this.expectSingle === 'single') {

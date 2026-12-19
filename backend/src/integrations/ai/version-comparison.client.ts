@@ -5,7 +5,6 @@ import {
   type BriefComparison,
   type BriefVersionSnapshot,
   type IBriefVersionComparisonService,
-  type SerializedAIError,
 } from '@briefready/ai';
 import { env } from '../../config/env';
 import type { StructuredBriefPayload } from '../../schemas/brief.schema';
@@ -19,6 +18,7 @@ import {
   type LegacyRequirementRow,
   type LegacyTaskRow,
 } from '../../utils/brief-normalizer';
+import { mapSerializedAiErrorToAppError } from './ai-error.mapper';
 
 export interface StoredBriefVersionRow {
   id: string;
@@ -93,7 +93,7 @@ export class GeminiVersionComparisonClient implements VersionComparer {
     });
 
     if (!response.success) {
-      throw mapAiErrorToAppError(response.error);
+      throw mapSerializedAiErrorToAppError(response.error);
     }
 
     const validated = BriefComparisonSchema.safeParse(response.data);
@@ -124,26 +124,6 @@ export function createConfiguredVersionComparisonClient(): VersionComparer | und
     model: env.GEMINI_MODEL,
     timeoutMs: env.AI_TIMEOUT_MS,
   });
-}
-
-function mapAiErrorToAppError(error: SerializedAIError): AppError {
-  const details = error.details ? { issues: error.details } : undefined;
-  switch (error.code) {
-    case 'TIMEOUT':
-      return new AppError(504, 'AI_SERVICE_TIMEOUT', error.message, details);
-    case 'RATE_LIMITED':
-      return new AppError(429, 'AI_RATE_LIMITED', error.message, details);
-    case 'SCHEMA_VALIDATION_FAILED':
-      return new AppError(502, 'INVALID_AI_RESPONSE', error.message, details);
-    case 'INVALID_INPUT':
-      return new AppError(400, 'VALIDATION_ERROR', error.message, details);
-    case 'MISSING_CONFIG':
-    case 'UNSAFE_ENVIRONMENT':
-      return new AppError(503, 'AI_CONFIGURATION_ERROR', error.message, details);
-    case 'PROVIDER_ERROR':
-    default:
-      return new AppError(error.statusCodeHint || 502, 'AI_SERVICE_ERROR', error.message, details);
-  }
 }
 
 function readSnapshotArray(snapshot: Record<string, any> | null | undefined, key: string): unknown[] {

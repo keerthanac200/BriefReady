@@ -89,18 +89,20 @@ All responses follow the standard envelope:
       }
     }
     ```
-  - When `save: true`: returns `analysis`, `intelligence` (if active on non-deduplicated run), `saved: true`, `projectId`, `briefId`, `brief` (and `deduplicated: true` if matched by `idempotencyKey`; note that on an `idempotencyKey` hit, `analysis` is normalized from the saved brief without `modelMetadata`, `intelligence` is omitted, and `brief` includes child arrays directly).
-- **Error Responses**: `400 VALIDATION_ERROR` / `400 INVALID_INPUT` (from `@briefready/ai`), `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`, `409 DUPLICATE_RESOURCE` (if `allowDuplicate: false`), `429 RATE_LIMIT_EXCEEDED` / `429 RATE_LIMITED` (or `429 AI_RATE_LIMITED` under HTTP fallback), `500 MISSING_CONFIG` / `500 UNSAFE_ENVIRONMENT`, `502 INVALID_AI_RESPONSE` / `502 SCHEMA_VALIDATION_FAILED` / `502 PROVIDER_ERROR` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED`, `504 TIMEOUT` / `504 AI_SERVICE_TIMEOUT`.
+  - When `save: true`: returns `analysis`, `intelligence` (when active on non-deduplicated run, and rehydrated from saved `structured_analysis.intelligence` on `idempotencyKey` replays if stored), `saved: true`, `projectId`, `briefId`, `brief` (and `deduplicated: true` if matched by `idempotencyKey`; note that on an `idempotencyKey` hit, `analysis` is normalized from the saved brief without `modelMetadata`, `brief` includes child arrays directly, and `intelligence` is included when stored in `structured_analysis`).
+- **Error Responses**: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED`, `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`, `409 DUPLICATE_RESOURCE` (if `allowDuplicate: false`), `409 IDEMPOTENCY_CONFLICT` (`idempotencyKey` already used with a different request payload or project; validated against immutable `version = 1` provenance on edited briefs), `429 RATE_LIMIT_EXCEEDED` / `429 AI_RATE_LIMITED`, `502 INVALID_AI_RESPONSE` / `502 AI_SERVICE_ERROR`, `503 AI_SERVICE_NOT_CONNECTED` / `503 AI_CONFIGURATION_ERROR`, `504 AI_SERVICE_TIMEOUT`.
 
 ### 0.3 Round 2 Brief, Project Sub-Resource & Approval Routes (Preserved)
 - `GET /api/briefs?projectId=&limit=20&offset=0` (`requireAuth`)
 - `GET /api/briefs/:briefId` (`requireAuth`)
 - `POST /api/briefs` (`requireAuth`)
-- `PATCH /api/briefs/:briefId` (`requireAuth` — now also records `brief_versions` snapshots & supports `expectedVersion`)
+- `PATCH /api/briefs/:briefId` (`requireAuth` — records `brief_versions` snapshots, supports `expectedVersion`, accepts optional deliverable/checklist UUID `id`s, preserves omitted collections, and preserves task/checklist progress via 3-pass reconciliation)
 - `POST /api/projects` (`requireAuth`)
 - `POST /api/projects/:projectId/requirements`, `PATCH /api/projects/requirements/:requirementId` (`requireAuth`)
-- `POST /api/projects/:projectId/tasks`, `PATCH /api/projects/tasks/:taskId` (`requireAuth`)
-- `POST /api/projects/:projectId/checklist`, `PATCH /api/projects/checklist/:itemId` (`requireAuth`)
+- `POST /api/projects/:projectId/tasks` (`requireAuth`)
+- `PATCH /api/projects/tasks/:taskId` (`requireAuth` — partial update of `{ title?, description?, acceptanceCriteria?, priority?, status?, estimatedEffort?, dueDate? }`; omitted fields remain untouched; returns updated snake_case task row)
+- `POST /api/projects/:projectId/checklist` (`requireAuth`)
+- `PATCH /api/projects/checklist/:itemId` (`requireAuth` — partial update of `{ label?, category?, isRequired?, isCompleted? }`; omitted fields remain untouched; returns updated snake_case checklist row)
 - `GET /api/approvals/briefs/:briefId`, `PATCH /api/approvals/briefs/:briefId` (`requireAuth`)
 
 ---
@@ -194,6 +196,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
   - `403 FORBIDDEN` – RLS or table privilege violation.
   - `404 RESOURCE_NOT_FOUND` – `projectId` does not exist or belongs to another user.
   - `409 DUPLICATE_RESOURCE` – identical project title/request already saved (or same raw request on `projectId` when `allowDuplicate: false`; `details: { existingProjectId, existingBriefId }`).
+  - `409 IDEMPOTENCY_CONFLICT` – `idempotencyKey` already used with a different request payload or project (`details: { existingProjectId, existingBriefId }`; validated against immutable `version = 1` provenance on edited briefs).
 - **Multi-brief Note**: When attaching a new brief via `projectId`, `data.brief` always returns the newly created brief (matched by `briefId`), whereas `data.project.latestBrief` follows `GET /api/projects/:projectId` ordering (`version DESC`).
 
 ---
@@ -275,7 +278,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
     "expectedVersion": 1,
     "changeSummary": "Added SSO and reporting scope",
     "rawRequest": "Optional updated raw request",
-    "structuredAnalysis": { "...": "optional full structuredBriefPayloadSchema" },
+    "structuredAnalysis": { "...": "optional structuredBriefUpdatePayloadSchema (omitted collections remain untouched; deliverables[] and checklist[] accept optional UUID id fields with duplicate IDs rejected)" },
     "brief": {
       "expectedVersion": 1,
       "title": "Optional partial brief update",
@@ -288,11 +291,28 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
           "category": "functional",
           "priority": "high"
         }
+      ],
+      "deliverables": [
+        {
+          "id": "optional-existing-task-uuid-for-rename-safe-matching",
+          "title": "SSO Module",
+          "description": "Phase: Engineering",
+          "acceptanceCriteria": ["SAML login works"],
+          "estimatedEffort": "1 week"
+        }
+      ],
+      "checklist": [
+        {
+          "id": "optional-existing-checklist-uuid-for-rename-safe-matching",
+          "label": "Confirm IdP metadata XML",
+          "category": "Discovery",
+          "isRequired": true
+        }
       ]
     }
   }
   ```
-- **Behavior**: Executes atomically with optimistic locking (`expectedVersion` / current version). Updates `projects` metadata and `updated_at`. If `rawRequest`, `structuredAnalysis`, or `brief` is provided, targets the brief with the highest `version` (`version DESC, created_at DESC`), increments its `version`, and persists an immutable snapshot in `brief_versions`. On multi-brief projects, use `PATCH /api/briefs/:briefId` to target a specific brief.
+- **Behavior**: Uses PostgreSQL RPC `public.update_brief_versioned` when deployed (single transaction with `FOR UPDATE` locks and optimistic locking on `expectedVersion`, preserving existing task `status`/`priority`/`due_date` and checklist `is_completed` via 3-pass reconciliation in migration `005_preserve_task_checklist_progress.sql`). Under the JS fallback (`PGRST202`), multi-statement child updates are **not** single-transaction atomic (brief scalar row is reverted on failure, while already-applied child mutations are not rolled back to avoid overwriting concurrent progress updates). Updates `projects` metadata and `updated_at`. If `rawRequest`, `structuredAnalysis`, or `brief` is provided, targets the brief with the highest `version` (`version DESC, created_at DESC`), increments its `version`, and persists an immutable snapshot in `brief_versions`. Foreign or unknown deliverable/checklist `id`s are stripped (never matching another owner's or brief's row). On multi-brief projects, use `PATCH /api/briefs/:briefId` to target a specific brief.
 - **Response (`200 OK`)**: Full updated project object (same shape as `GET /api/projects/:projectId`).
 - **Error Responses**: `401 UNAUTHORIZED`, `400 VALIDATION_ERROR`, `404 RESOURCE_NOT_FOUND`, `409 VERSION_CONFLICT`.
 
@@ -402,7 +422,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
 ### 1.7 Known Limitations
 - **Multi-brief `latestBrief` selection**: When a project has multiple briefs, `GET /api/projects`, `GET /api/projects/:projectId`, and `PATCH /api/projects/:projectId` select `latestBrief` (and target brief updates) by highest `version` (`version DESC`), so an older `v2` brief outranks a newer `v1` brief. Use `PATCH /api/briefs/:briefId` to update a specific brief.
 - **Multi-brief integer version ambiguity in comparison**: Calling `POST /api/projects/:projectId/versions/compare` with integer `previousVersion`/`currentVersion` and no `briefId` resolves each version independently (`created_at DESC`) and can fail same-brief validation (`400 VALIDATION_ERROR`) when briefs have different version counts. Supply `briefId` or version-row UUIDs.
-- **Idempotency replay shape on `POST /api/briefs/analyze` (`save: true`)**: When `idempotencyKey` matches a previously saved brief, `data.analysis` is returned via `normalizeStructuredAnalysis` (without `modelMetadata`), `data.intelligence` is omitted, and `data.brief` uses the `GET /api/briefs/:briefId` shape rather than the `saveProjectWithBrief` `formatDetailedBrief` shape.
+- **Idempotency replay shape on `POST /api/briefs/analyze` (`save: true`)**: When `idempotencyKey` matches a previously saved brief, `data.analysis` is returned via `normalizeStructuredAnalysis` (without `modelMetadata`), `data.intelligence` is rehydrated from `structured_analysis.intelligence` when present, and `data.brief` uses the `GET /api/briefs/:briefId` shape rather than the `saveProjectWithBrief` `formatDetailedBrief` shape.
 - **Gemini version comparison latency**: `AI_TIMEOUT_MS` applies per Gemini SDK attempt alongside bounded retries in `@briefready/ai`, so total latency for a retried comparison can exceed `AI_TIMEOUT_MS`.
 - **Voice transcription live speech coverage**: Server-side `POST /api/voice/transcribe` has been verified with unit mocks and synthetic audio (`422 TRANSCRIPTION_EMPTY`), while live Gemini transcription of real spoken-speech audio remains unverified.
 
@@ -441,6 +461,7 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
           "category": "functional",
           "priority": "high",
           "status": "explicit",
+          "demotedFromConfirmed": false,
           "speaker": "Priya",
           "sourceQuote": "..."
         }
@@ -458,6 +479,10 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
           "item": "Branch 2 Launch",
           "dateOrTimeframe": "March 15, 2027",
           "isHardDeadline": true,
+          "status": "active",
+          "supersedesNote": "Replaces earlier April estimate",
+          "messageRef": "MSG-7",
+          "contextNote": "Client confirmed final launch milestone",
           "speaker": "Priya",
           "sourceQuote": "..."
         }
@@ -491,6 +516,8 @@ All endpoints below require `Authorization: Bearer <supabase_access_token>` (`re
         }
       ],
       "cleanedBriefInput": "Clean project summary ready to pass to POST /api/briefs/analyze",
+      "verifiedQuoteRate": 0.9,
+      "unverifiedClaimWarnings": [],
       "modelMetadata": {
         "provider": "google-gemini",
         "model": "gemini-3.5-flash-lite",

@@ -49,11 +49,17 @@ export class BriefService {
         input.idempotencyKey
       );
       if (existing) {
+        await briefRepository.assertBriefIdempotencyMatch(auth.supabase, auth.userId, {
+          existingBrief: existing,
+          incomingRawRequest: input.rawRequest,
+          incomingProjectId: input.projectId,
+        });
         const existingBrief = await briefRepository.getBriefById(
           auth.supabase,
           existing.id,
           auth.userId
         );
+        const storedIntelligence = existingBrief.structured_analysis?.intelligence;
         return {
           analysis: normalizeStructuredAnalysis(
             existingBrief,
@@ -61,6 +67,7 @@ export class BriefService {
             existingBrief.deliverables,
             existingBrief.checklist
           ),
+          ...(storedIntelligence ? { intelligence: storedIntelligence } : {}),
           saved: true,
           deduplicated: true,
           projectId: existingBrief.project_id,
@@ -139,6 +146,7 @@ export class BriefService {
           assumptions: analysis.assumptions,
           openQuestions: analysis.openQuestions,
           risks: analysis.risks,
+          ...(intelligence ? { intelligence } : {}),
         },
         changeSummary: 'Initial AI brief analysis',
         idempotencyKey: input.idempotencyKey,

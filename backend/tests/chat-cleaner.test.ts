@@ -8,11 +8,16 @@ import {
   type GeminiCompletionParams,
   type IGeminiClient,
   type IMessyChatCleanerService,
+  type MessyChatExtraction,
   type MessyChatInput,
   type ModelMessyChatExtraction,
 } from '@briefready/ai';
 import { createApp } from '../src/app';
-import { GeminiChatCleanerClient } from '../src/integrations/ai/chat-cleaner.client';
+import {
+  GeminiChatCleanerClient,
+  mapMessyChatExtractionToContract,
+  optionalSpeaker,
+} from '../src/integrations/ai/chat-cleaner.client';
 import { GeminiBriefAiAdapter } from '../src/integrations/ai/gemini.adapter';
 import { buildGeminiResponseSchema } from '../src/integrations/ai/gemini.shared';
 import { structuredBriefPayloadSchema } from '../src/schemas/brief.schema';
@@ -724,5 +729,913 @@ describe('Round 3 Feature 2: Messy Chat Cleaner (@briefready/ai integration)', (
     });
     assert.equal(retryRes.status, 200);
     assert.equal(attempts, 3);
+  });
+
+  it('accepts exact 40,000-char boundary input and forwards expected projectContext to @briefready/ai', async () => {
+    const forwardedInputs: MessyChatInput[] = [];
+    const stubService: IMessyChatCleanerService = {
+      cleanConversation: async (aiInput) => {
+        forwardedInputs.push(aiInput);
+        const realService = new MessyChatCleanerService({
+          model: 'gemini-3.5-flash-lite',
+          generateStructuredAnalysis: async () => ({
+            payload: makeEmptyModelExtraction({
+              conversationSummary: {
+                detectedSourceFormat: 'whatsapp',
+                participants: ['Client'],
+                overallContext: 'Portal project scoped from maximum-length chat thread.',
+                hasMeaningfulRequirements: true,
+                promptInjectionDetected: false,
+              },
+            }),
+          }),
+        });
+        return realService.cleanConversation(aiInput);
+      },
+    };
+
+    chatCleanerService.setCleaner(
+      new GeminiChatCleanerClient({
+        apiKey: 'test-key',
+        service: stubService,
+      })
+    );
+
+    const exact40kConversation = 'Client: Need portal login. '.padEnd(40000, 'a');
+    assert.equal(exact40kConversation.length, 40000);
+
+    const res = await fetch(`${baseUrl}/api/chat/clean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rawConversation: exact40kConversation,
+        sourceType: 'whatsapp',
+        projectTitle: 'Exact 40k Portal',
+        clientName: 'Boundary Corp',
+        projectType: 'Web App',
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as any;
+    assert.equal(body.success, true);
+    assert.equal(forwardedInputs.length, 1);
+    assert.equal(forwardedInputs[0]?.rawConversation?.length, 40000);
+    assert.equal(forwardedInputs[0]?.sourceType, 'whatsapp');
+    assert.deepEqual(forwardedInputs[0]?.projectContext, {
+      domain: 'Web App',
+      clientName: 'Boundary Corp',
+      projectTitle: 'Exact 40k Portal',
+    });
+  });
+
+  it('filters unverified speakers/quotes, pairs speaker and sourceQuote from one verified entry, and protects contradictions', () => {
+    const unverifiedEvidence = (quote: string, speaker?: string) => ({
+      quote,
+      speaker: speaker ?? null,
+      contextNote: 'Unverified citation',
+      exactMatch: false,
+      normalizedMatch: false,
+      quoteVerified: false,
+      startIndex: null,
+      endIndex: null,
+    });
+
+    const verifiedEvidence = (quote: string, speaker?: string | null) => ({
+      quote,
+      speaker: speaker ?? null,
+      contextNote: 'Verified citation',
+      exactMatch: true,
+      normalizedMatch: true,
+      quoteVerified: true,
+      startIndex: 0,
+      endIndex: quote.length,
+    });
+
+    const extraction: MessyChatExtraction = {
+      meta: {
+        extractionId: 'chat-verify-1',
+        extractedAt: '2026-12-18T12:00:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 45,
+        inputCharCount: 240,
+        messageCount: 4,
+        totalQuotesChecked: 10,
+        verifiedQuotesCount: 4,
+        verifiedQuoteRate: 0.4,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'whatsapp',
+        participants: ['Priya', 'Arjun'],
+        overallContext: 'Client onboarding portal with billing.',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [
+        {
+          // Case A: First entry is unverified (with fake speaker & quote); second entry is verified WITHOUT speaker.
+          // Must pick verified quote from entry 2 and OMIT speaker (never leak UnverifiedSpeaker).
+          id: 'req-unverified-speaker',
+          title: 'Client Portal Login',
+          description: 'Clients can sign in with email.',
+          certainty: 'reasonable_interpretation',
+          isExplicitlyStated: false,
+          priority: 'high',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [
+            unverifiedEvidence('hallucinated login quote', 'FakeHallucinatedSpeaker'),
+            verifiedEvidence('clients sign in with email', null),
+          ],
+        },
+        {
+          // Case B: Verified entry 1 has quote only (no speaker); verified entry 2 has BOTH quote and speaker.
+          // Must keep speaker and sourceQuote from the SAME verified entry (entry 2).
+          id: 'req-paired-evidence',
+          title: 'Invoice Exports',
+          description: 'Export monthly invoices as CSV.',
+          certainty: 'confirmed',
+          isExplicitlyStated: true,
+          priority: 'medium',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [
+            verifiedEvidence('need monthly exports', null),
+            verifiedEvidence('monthly invoice exports as CSV', 'Priya'),
+          ],
+        },
+        {
+          // Case C: No verified evidence at all -> omit both speaker and sourceQuote.
+          id: 'req-no-verified',
+          title: 'Audit Trail',
+          description: 'Log admin actions.',
+          certainty: 'reasonable_interpretation',
+          isExplicitlyStated: false,
+          priority: 'low',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [unverifiedEvidence('fabricated audit quote', 'GhostUser')],
+        },
+      ],
+      technicalRequirements: [
+        {
+          id: 'tech-1',
+          title: 'Postgres Storage',
+          specification: 'Store records in PostgreSQL.',
+          category: 'stack',
+          certainty: 'unclear',
+          evidence: [
+            unverifiedEvidence('use MongoDB', 'WrongSpeaker'),
+            verifiedEvidence('store records in PostgreSQL', 'Arjun'),
+          ],
+        },
+      ],
+      deliverables: [
+        {
+          id: 'del-unverified',
+          title: 'Legacy CSV Downloader',
+          description: 'Unverified deliverable mention.',
+          basis: 'reasonable_interpretation',
+          deadlineRef: null,
+          evidence: [unverifiedEvidence('invented deliverable quote', 'FakeUser')],
+        },
+        {
+          id: 'del-verified',
+          title: 'Portal Web App',
+          description: 'Verified web app deliverable.',
+          basis: 'confirmed',
+          deadlineRef: 'dl-1',
+          evidence: [
+            unverifiedEvidence('wrong del quote', 'FakeUser'),
+            verifiedEvidence('deliver the portal web app', 'Priya'),
+          ],
+        },
+      ],
+      deadlines: [
+        {
+          id: 'dl-unverified',
+          label: 'Soft Launch',
+          dateOrTimeframe: 'Next quarter',
+          status: 'tentative',
+          supersedesNote: null,
+          evidence: [unverifiedEvidence('launch next Tuesday', 'UnverifiedDeadlineSpeaker')],
+        },
+      ],
+      clientExpectations: [
+        {
+          id: 'exp-1',
+          expectation: 'Fast page loads',
+          category: 'ux',
+          certainty: 'reasonable_interpretation',
+          evidence: [unverifiedEvidence('sub-100ms fabricated SLA', 'FakeSpeaker')],
+        },
+      ],
+      budgetInformation: [
+        {
+          id: 'bud-1',
+          statement: 'Around $5,000 total',
+          amountOrRange: '$5,000',
+          currency: 'USD',
+          certainty: 'vague_or_tentative',
+          notes: 'Estimate only',
+          evidence: [unverifiedEvidence('$5,000 unverified quote', 'FakeSpeaker')],
+        },
+      ],
+      constraints: [
+        {
+          id: 'con-1',
+          constraint: 'Must support Safari',
+          type: 'technical',
+          evidence: [unverifiedEvidence('IE11 fabricated quote', 'FakeSpeaker')],
+        },
+      ],
+      missingInformation: [],
+      contradictoryRequirements: [
+        {
+          id: 'conf-mixed',
+          conflictType: 'potential_conflict',
+          summary: 'Payment collection method differs between statements.',
+          severity: 'moderate',
+          statementA: {
+            quote: 'pay online before booking',
+            interpretation: 'Pre-booking online payment',
+            exactMatch: true,
+            normalizedMatch: true,
+            quoteVerified: true,
+            startIndex: 10,
+            endIndex: 35,
+          },
+          statementB: {
+            quote: 'HALLUCINATED_CRYPTO_ONLY_QUOTE',
+            interpretation: 'Client may prefer invoice bank transfer after session',
+            exactMatch: false,
+            normalizedMatch: false,
+            quoteVerified: false,
+            startIndex: null,
+            endIndex: null,
+          },
+          resolutionNeeded: 'Confirm payment method with client.',
+        },
+      ],
+      irrelevantMessages: [],
+      clarificationQuestions: [],
+      unverifiedClaimWarnings: [],
+    };
+
+    const mapped = mapMessyChatExtractionToContract(extraction, {
+      rawConversation: 'clients sign in with email ... monthly invoice exports as CSV ... store records in PostgreSQL ... deliver the portal web app ... pay online before booking',
+      sourceType: 'whatsapp',
+    });
+
+    assert.equal(cleanedChatResultSchema.safeParse(mapped).success, true);
+
+    // 1. Unverified speaker/quote filtered out; entry without verified speaker omits speaker
+    const reqA = mapped.projectRequirements.find((r) => r.title === 'Client Portal Login');
+    assert.ok(reqA);
+    assert.equal(reqA.speaker, undefined);
+    assert.equal(reqA.sourceQuote, 'clients sign in with email');
+
+    // 2. Speaker and sourceQuote originate from the SAME verified evidence entry
+    const reqB = mapped.projectRequirements.find((r) => r.title === 'Invoice Exports');
+    assert.ok(reqB);
+    assert.equal(reqB.speaker, 'Priya');
+    assert.equal(reqB.sourceQuote, 'monthly invoice exports as CSV');
+
+    // 3. No verified evidence -> both speaker and sourceQuote omitted everywhere
+    const reqNoVerified = mapped.projectRequirements.find((r) => r.title === 'Audit Trail');
+    assert.ok(reqNoVerified);
+    assert.equal(reqNoVerified.speaker, undefined);
+    assert.equal(reqNoVerified.sourceQuote, undefined);
+
+    // 4. Technical requirement picks verified entry and ignores unverified first entry
+    const techReq = mapped.projectRequirements.find((r) => r.title === 'Postgres Storage');
+    assert.ok(techReq);
+    assert.equal(techReq.speaker, 'Arjun');
+    assert.equal(techReq.sourceQuote, 'store records in PostgreSQL');
+
+    // 5. Deliverables, deadlines, clientExpectations, and constraints/budget never leak unverified quotes or speakers
+    const unverifiedDel = mapped.deliverables.find((d) => d.title === 'Legacy CSV Downloader');
+    const verifiedDel = mapped.deliverables.find((d) => d.title === 'Portal Web App');
+    assert.equal(unverifiedDel?.sourceQuote, undefined);
+    assert.equal(verifiedDel?.sourceQuote, 'deliver the portal web app');
+
+    assert.equal(mapped.deadlines[0]?.speaker, undefined);
+    assert.equal(mapped.deadlines[0]?.sourceQuote, undefined);
+    assert.equal(mapped.clientExpectations[0]?.sourceQuote, undefined);
+    assert.equal(mapped.constraints[0]?.sourceQuote, undefined);
+    assert.equal(mapped.constraints[1]?.sourceQuote, undefined);
+
+    // 6. Contradiction displays verified quote for statementA and interpretation (not unverified quote) for statementB
+    assert.equal(mapped.contradictions[0]?.statementA, 'pay online before booking');
+    assert.equal(
+      mapped.contradictions[0]?.statementB,
+      'Client may prefer invoice bank transfer after session'
+    );
+    assert.equal(
+      mapped.contradictions[0]?.statementB.includes('HALLUCINATED_CRYPTO_ONLY_QUOTE'),
+      false
+    );
+  });
+
+  it('Test A — Unverified evidence: optionalSpeaker() ignores entries where quoteVerified is false', () => {
+    const result = optionalSpeaker([
+      {
+        quote: 'Fabricated quote attributed to a speaker',
+        speaker: 'UnverifiedAlice',
+        contextNote: 'Unverified claim',
+        exactMatch: false,
+        normalizedMatch: false,
+        quoteVerified: false,
+        startIndex: null,
+        endIndex: null,
+      },
+    ]);
+
+    assert.deepEqual(result, {});
+    assert.equal(result.speaker, undefined);
+  });
+
+  it('Test B — Matching speaker and sourceQuote: selects both fields from the same verified entry', () => {
+    const extraction: MessyChatExtraction = {
+      meta: {
+        extractionId: 'chat-test-b',
+        extractedAt: '2026-12-18T12:30:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 30,
+        inputCharCount: 160,
+        messageCount: 3,
+        totalQuotesChecked: 3,
+        verifiedQuotesCount: 2,
+        verifiedQuoteRate: 0.67,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'whatsapp',
+        participants: ['Priya', 'Arjun'],
+        overallContext: 'Scheduling module scope',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [
+        {
+          id: 'req-pair-check',
+          title: 'Calendar Booking',
+          description: 'Allow clients to book sessions in real time.',
+          certainty: 'confirmed',
+          isExplicitlyStated: true,
+          priority: 'high',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [
+            {
+              quote: 'unverified booking quote from Arjun',
+              speaker: 'Arjun',
+              contextNote: 'Hallucinated entry',
+              exactMatch: false,
+              normalizedMatch: false,
+              quoteVerified: false,
+              startIndex: null,
+              endIndex: null,
+            },
+            {
+              quote: 'let clients view open calendar slots',
+              speaker: null,
+              contextNote: 'Verified quote without speaker',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 0,
+              endIndex: 35,
+            },
+            {
+              quote: 'book confirmed calendar sessions live',
+              speaker: 'Priya',
+              contextNote: 'Verified quote with speaker',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 40,
+              endIndex: 77,
+            },
+          ],
+        },
+      ],
+      technicalRequirements: [],
+      deliverables: [],
+      deadlines: [],
+      clientExpectations: [],
+      budgetInformation: [],
+      constraints: [],
+      missingInformation: [],
+      contradictoryRequirements: [],
+      irrelevantMessages: [],
+      clarificationQuestions: [],
+      unverifiedClaimWarnings: [],
+    };
+
+    const mapped = mapMessyChatExtractionToContract(extraction, {
+      rawConversation: 'let clients view open calendar slots and book confirmed calendar sessions live',
+      sourceType: 'whatsapp',
+    });
+
+    assert.equal(cleanedChatResultSchema.safeParse(mapped).success, true);
+    assert.equal(mapped.projectRequirements[0]?.speaker, 'Priya');
+    assert.equal(
+      mapped.projectRequirements[0]?.sourceQuote,
+      'book confirmed calendar sessions live'
+    );
+  });
+
+  it('Test C — Contradiction fallback: uses interpretation when quoteVerified is false', () => {
+    const extraction: MessyChatExtraction = {
+      meta: {
+        extractionId: 'chat-test-c',
+        extractedAt: '2026-12-18T12:35:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 25,
+        inputCharCount: 140,
+        messageCount: 2,
+        totalQuotesChecked: 2,
+        verifiedQuotesCount: 0,
+        verifiedQuoteRate: 0,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'email',
+        participants: ['Marcus'],
+        overallContext: 'Mobile support discussion',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [],
+      technicalRequirements: [],
+      deliverables: [],
+      deadlines: [],
+      clientExpectations: [],
+      budgetInformation: [],
+      constraints: [],
+      missingInformation: [],
+      contradictoryRequirements: [
+        {
+          id: 'conf-unverified',
+          conflictType: 'logical_contradiction',
+          summary: 'Launch timeline expectation conflicts with feature list.',
+          severity: 'critical',
+          statementA: {
+            quote: 'HALLUCINATED_STATEMENT_A_QUOTE',
+            interpretation: 'Needs full enterprise ERP launch in two weeks',
+            exactMatch: false,
+            normalizedMatch: false,
+            quoteVerified: false,
+            startIndex: null,
+            endIndex: null,
+          },
+          statementB: {
+            quote: 'HALLUCINATED_STATEMENT_B_QUOTE',
+            interpretation: 'Budget allows only single-phase MVP rollout',
+            exactMatch: false,
+            normalizedMatch: false,
+            quoteVerified: false,
+            startIndex: null,
+            endIndex: null,
+          },
+          resolutionNeeded: 'Align launch scope and phased timeline.',
+        },
+      ],
+      irrelevantMessages: [],
+      clarificationQuestions: [],
+      unverifiedClaimWarnings: [],
+    };
+
+    const mapped = mapMessyChatExtractionToContract(extraction, {
+      rawConversation: 'We need an ERP rollout soon, though only have budget for an MVP phase.',
+      sourceType: 'email',
+    });
+
+    assert.equal(cleanedChatResultSchema.safeParse(mapped).success, true);
+    assert.equal(
+      mapped.contradictions[0]?.statementA,
+      'Needs full enterprise ERP launch in two weeks'
+    );
+    assert.equal(
+      mapped.contradictions[0]?.statementB,
+      'Budget allows only single-phase MVP rollout'
+    );
+    assert.equal(mapped.contradictions[0]?.statementA.includes('HALLUCINATED'), false);
+    assert.equal(mapped.contradictions[0]?.statementB.includes('HALLUCINATED'), false);
+  });
+
+  it('Test D — Existing valid behavior: preserves verified speaker, sourceQuote, and contradiction quotes', () => {
+    const extraction: MessyChatExtraction = {
+      meta: {
+        extractionId: 'chat-test-d',
+        extractedAt: '2026-12-18T12:40:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 28,
+        inputCharCount: 155,
+        messageCount: 2,
+        totalQuotesChecked: 4,
+        verifiedQuotesCount: 4,
+        verifiedQuoteRate: 1,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'slack',
+        participants: ['Priya', 'Arjun'],
+        overallContext: 'Verified Slack requirements thread',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [
+        {
+          id: 'req-valid',
+          title: 'Role-Based Dashboard',
+          description: 'Provide role-based access for clinic admins.',
+          certainty: 'confirmed',
+          isExplicitlyStated: true,
+          priority: 'high',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [
+            {
+              quote: 'need role-based dashboard for clinic admins',
+              speaker: 'Priya',
+              contextNote: 'Verified Slack requirement',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 0,
+              endIndex: 43,
+            },
+          ],
+        },
+      ],
+      technicalRequirements: [],
+      deliverables: [],
+      deadlines: [
+        {
+          id: 'dl-valid',
+          label: 'Beta Launch',
+          dateOrTimeframe: 'May 1, 2027',
+          status: 'active',
+          supersedesNote: null,
+          evidence: [
+            {
+              quote: 'target beta launch on May 1, 2027',
+              speaker: 'Arjun',
+              contextNote: 'Verified deadline',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 45,
+              endIndex: 78,
+            },
+          ],
+        },
+      ],
+      clientExpectations: [],
+      budgetInformation: [],
+      constraints: [],
+      missingInformation: [],
+      contradictoryRequirements: [
+        {
+          id: 'conf-valid',
+          conflictType: 'potential_conflict',
+          summary: 'Hosting location conflict',
+          severity: 'moderate',
+          statementA: {
+            quote: 'host everything on existing AWS account',
+            interpretation: 'Deploy inside client AWS account',
+            exactMatch: true,
+            normalizedMatch: true,
+            quoteVerified: true,
+            startIndex: 80,
+            endIndex: 118,
+          },
+          statementB: {
+            quote: 'prefer zero DevOps using managed Vercel',
+            interpretation: 'Use managed Vercel deployment',
+            exactMatch: true,
+            normalizedMatch: true,
+            quoteVerified: true,
+            startIndex: 120,
+            endIndex: 159,
+          },
+          resolutionNeeded: 'Confirm preferred hosting provider.',
+        },
+      ],
+      irrelevantMessages: [],
+      clarificationQuestions: [],
+      unverifiedClaimWarnings: [],
+    };
+
+    const mapped = mapMessyChatExtractionToContract(extraction, {
+      rawConversation:
+        'need role-based dashboard for clinic admins; target beta launch on May 1, 2027; host everything on existing AWS account; prefer zero DevOps using managed Vercel',
+      sourceType: 'slack',
+    });
+
+    assert.equal(cleanedChatResultSchema.safeParse(mapped).success, true);
+    assert.equal(mapped.projectRequirements[0]?.speaker, 'Priya');
+    assert.equal(
+      mapped.projectRequirements[0]?.sourceQuote,
+      'need role-based dashboard for clinic admins'
+    );
+    assert.equal(mapped.deadlines[0]?.speaker, 'Arjun');
+    assert.equal(mapped.deadlines[0]?.sourceQuote, 'target beta launch on May 1, 2027');
+    assert.equal(
+      mapped.contradictions[0]?.statementA,
+      'host everything on existing AWS account'
+    );
+    assert.equal(
+      mapped.contradictions[0]?.statementB,
+      'prefer zero DevOps using managed Vercel'
+    );
+  });
+
+  it('preserves Chat Cleaner verification metadata, deadline status/supporting fields, and verified irrelevant speaker attribution', () => {
+    const extraction: MessyChatExtraction = {
+      meta: {
+        extractionId: 'chat-meta-preserve-1',
+        extractedAt: '2026-12-19T11:00:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 42,
+        inputCharCount: 280,
+        messageCount: 4,
+        totalQuotesChecked: 6,
+        verifiedQuotesCount: 4,
+        verifiedQuoteRate: 0.67,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'whatsapp',
+        participants: ['Priya', 'Arjun'],
+        overallContext: 'Booking portal deadline update and scope clarification.',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [
+        {
+          id: 'req-demoted-func',
+          title: 'Multi-Currency Billing',
+          description: 'Support EUR and GBP invoices.',
+          certainty: 'unclear',
+          isExplicitlyStated: false,
+          priority: 'medium',
+          ambiguityReason: 'Demoted from confirmed due to unverified quote.',
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          demotedFromConfirmed: true,
+          evidence: [
+            {
+              quote: 'invented multi-currency quote',
+              speaker: 'GhostSpeaker',
+              contextNote: 'Unverified model quote',
+              exactMatch: false,
+              normalizedMatch: false,
+              quoteVerified: false,
+              startIndex: null,
+              endIndex: null,
+            },
+          ],
+        },
+      ],
+      technicalRequirements: [
+        {
+          id: 'tech-demoted',
+          title: 'Redis Session Store',
+          specification: 'Store sessions in Redis.',
+          category: 'stack',
+          certainty: 'unclear',
+          demotedFromConfirmed: true,
+          evidence: [
+            {
+              quote: 'unverified Redis claim',
+              speaker: 'GhostSpeaker',
+              contextNote: 'Unverified model quote',
+              exactMatch: false,
+              normalizedMatch: false,
+              quoteVerified: false,
+              startIndex: null,
+              endIndex: null,
+            },
+          ],
+        },
+      ],
+      deliverables: [],
+      deadlines: [
+        {
+          id: 'dl-superseded',
+          label: 'Initial Soft Launch',
+          dateOrTimeframe: 'February 1, 2027',
+          status: 'superseded',
+          supersedesNote: 'Superseded by March 15 Branch 2 launch',
+          evidence: [
+            {
+              quote: 'we can launch February 1',
+              messageRef: 'MSG-2',
+              speaker: 'Arjun',
+              contextNote: 'Earlier tentative date before branch schedule changed',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 45,
+              endIndex: 70,
+            },
+          ],
+        },
+        {
+          id: 'dl-unverified',
+          label: 'Holiday Freeze',
+          dateOrTimeframe: 'December 20',
+          status: 'tentative',
+          supersedesNote: null,
+          evidence: [
+            {
+              quote: 'fabricated December 20 freeze',
+              messageRef: 'MSG-99',
+              speaker: 'GhostSpeaker',
+              contextNote: 'Fabricated context note that must not leak',
+              exactMatch: false,
+              normalizedMatch: false,
+              quoteVerified: false,
+              startIndex: null,
+              endIndex: null,
+            },
+          ],
+        },
+      ],
+      clientExpectations: [],
+      budgetInformation: [],
+      constraints: [],
+      missingInformation: [],
+      contradictoryRequirements: [],
+      irrelevantMessages: [
+        {
+          // Associated speaker on exact message line -> kept
+          id: 'irr-verified-assoc',
+          speaker: 'Priya',
+          snippet: 'did you watch the cricket match?',
+          reason: 'Off-topic small talk',
+        },
+        {
+          // Speaker exists elsewhere in conversation ("Priya"), NOT on Arjun's line -> stripped!
+          id: 'irr-wrong-speaker-in-conv',
+          speaker: 'Priya',
+          snippet: 'grabbing lunch right now',
+          reason: 'Off-topic personal update',
+        },
+        {
+          // Snippet is unverified even though speaker appears in conversation -> stripped!
+          id: 'irr-unverified-snippet',
+          speaker: 'Arjun',
+          snippet: 'completely hallucinated joke not in chat',
+          reason: 'Hallucinated message',
+        },
+      ],
+      clarificationQuestions: [],
+      unverifiedClaimWarnings: [
+        {
+          sourceId: 'req-demoted-func',
+          sourceType: 'project_requirement',
+          quote: 'invented multi-currency quote',
+          reason: 'Quotation could not be verified verbatim against the source conversation.',
+        },
+      ],
+    };
+
+    const rawConversation = [
+      '[09:10] Priya: did you watch the cricket match?',
+      '[09:12] Arjun: grabbing lunch right now, we can launch February 1',
+      '[09:15] Priya: Actually target March 15 for Branch 2 launch',
+    ].join('\n');
+
+    const mapped = mapMessyChatExtractionToContract(extraction, {
+      rawConversation,
+      sourceType: 'whatsapp',
+    });
+
+    assert.equal(cleanedChatResultSchema.safeParse(mapped).success, true);
+
+    // Verification metadata preserved
+    assert.equal(mapped.verifiedQuoteRate, 0.67);
+    assert.equal(mapped.unverifiedClaimWarnings?.length, 1);
+    assert.equal(mapped.unverifiedClaimWarnings?.[0]?.sourceId, 'req-demoted-func');
+    assert.equal(mapped.projectRequirements[0]?.demotedFromConfirmed, true);
+    assert.equal(mapped.projectRequirements[1]?.demotedFromConfirmed, true);
+
+    // Superseded deadline preserves status, isHardDeadline=false, supersedesNote, and verified supporting metadata
+    assert.equal(mapped.deadlines[0]?.status, 'superseded');
+    assert.equal(mapped.deadlines[0]?.isHardDeadline, false);
+    assert.equal(mapped.deadlines[0]?.supersedesNote, 'Superseded by March 15 Branch 2 launch');
+    assert.equal(mapped.deadlines[0]?.messageRef, 'MSG-2');
+    assert.equal(
+      mapped.deadlines[0]?.contextNote,
+      'Earlier tentative date before branch schedule changed'
+    );
+    assert.equal(mapped.deadlines[0]?.speaker, 'Arjun');
+    assert.equal(mapped.deadlines[0]?.sourceQuote, 'we can launch February 1');
+
+    // Unverified tentative deadline preserves status=tentative without leaking unverified evidence metadata
+    assert.equal(mapped.deadlines[1]?.status, 'tentative');
+    assert.equal(mapped.deadlines[1]?.isHardDeadline, false);
+    assert.equal(mapped.deadlines[1]?.messageRef, undefined);
+    assert.equal(mapped.deadlines[1]?.contextNote, undefined);
+    assert.equal(mapped.deadlines[1]?.speaker, undefined);
+    assert.equal(mapped.deadlines[1]?.sourceQuote, undefined);
+
+    // Irrelevant-message speaker kept ONLY when verified on that exact message's header
+    assert.equal(mapped.irrelevantMessages[0]?.speaker, 'Priya');
+    assert.equal(mapped.irrelevantMessages[1]?.speaker, undefined);
+    assert.equal(mapped.irrelevantMessages[2]?.speaker, undefined);
+  });
+
+  it('remains backward compatible with older/minimal AI extraction responses omitting optional verification metadata', () => {
+    const legacyLikeExtraction = {
+      meta: {
+        extractionId: 'chat-legacy-1',
+        extractedAt: '2026-12-19T11:30:00.000Z',
+        modelUsed: 'gemini-3.5-flash-lite',
+        inputWordCount: 18,
+        inputCharCount: 120,
+        messageCount: 2,
+        totalQuotesChecked: 1,
+        verifiedQuotesCount: 1,
+      },
+      conversationSummary: {
+        detectedSourceFormat: 'slack_or_chat',
+        participants: ['Client'],
+        overallContext: 'Simple scope request without optional metadata fields.',
+        hasMeaningfulRequirements: true,
+        promptInjectionDetected: false,
+      },
+      projectRequirements: [
+        {
+          id: 'req-legacy-1',
+          title: 'CSV Export',
+          description: 'Allow admins to export monthly reports.',
+          certainty: 'confirmed',
+          isExplicitlyStated: true,
+          priority: 'medium',
+          ambiguityReason: null,
+          supersedesEarlierMessage: false,
+          updateNote: null,
+          evidence: [
+            {
+              quote: 'export monthly reports as CSV',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 10,
+              endIndex: 39,
+            },
+          ],
+        },
+      ],
+      technicalRequirements: [],
+      deliverables: [],
+      deadlines: [
+        {
+          id: 'dl-legacy-1',
+          label: 'Alpha Release',
+          dateOrTimeframe: 'Next Month',
+          status: 'active',
+          supersedesNote: null,
+          evidence: [
+            {
+              quote: 'Target Alpha Release next month',
+              exactMatch: true,
+              normalizedMatch: true,
+              quoteVerified: true,
+              startIndex: 45,
+              endIndex: 76,
+            },
+          ],
+        },
+      ],
+      clientExpectations: [],
+      budgetInformation: [],
+      constraints: [],
+      missingInformation: [],
+      contradictoryRequirements: [],
+      irrelevantMessages: [],
+      clarificationQuestions: [],
+    } as unknown as MessyChatExtraction;
+
+    const mapped = mapMessyChatExtractionToContract(legacyLikeExtraction, {
+      rawConversation: 'Please ensure export monthly reports as CSV. Target Alpha Release next month.',
+      sourceType: 'chat',
+    });
+
+    const parsed = cleanedChatResultSchema.safeParse(mapped);
+    assert.equal(parsed.success, true);
+    assert.equal(mapped.verifiedQuoteRate, undefined);
+    assert.equal(mapped.unverifiedClaimWarnings, undefined);
+    assert.equal(mapped.projectRequirements[0]?.demotedFromConfirmed, undefined);
+    assert.equal(mapped.deadlines[0]?.isHardDeadline, true);
+    assert.equal(mapped.deadlines[0]?.supersedesNote, undefined);
+    assert.equal(mapped.deadlines[0]?.messageRef, undefined);
+    assert.equal(mapped.deadlines[0]?.contextNote, undefined);
   });
 });

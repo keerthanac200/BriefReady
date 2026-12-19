@@ -21,7 +21,17 @@ import {
   type LegacyRequirementRow,
   type LegacyTaskRow,
 } from '../utils/brief-normalizer';
-import { computeRequestHash } from '../utils/hash';
+import {
+  CANONICAL_HASH_VERSION,
+  assertSupportedCanonicalHashVersion,
+  computeCanonicalRequestHash,
+  isSupportedCanonicalHashVersion,
+} from '../utils/hash';
+import {
+  createMissingRpcCapabilityError,
+  createRpcSchemaIncompatibleError,
+  parseUpdateBriefRpcResult,
+} from './rpc-contract';
 import { mapSupabaseError, unwrapSingle } from './supabase-error';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -129,6 +139,7 @@ function buildVersionSnapshot(
     | 'risks'
     | 'approval_status'
     | 'version'
+    | 'structured_analysis'
   >,
   requirements: unknown[],
   deliverables: unknown[],
@@ -150,6 +161,9 @@ function buildVersionSnapshot(
     requirements,
     deliverables,
     checklist,
+    ...(brief.structured_analysis?.intelligence
+      ? { intelligence: brief.structured_analysis.intelligence }
+      : {}),
   };
 }
 
@@ -232,13 +246,135 @@ export class BriefRepository {
   ) {
     const { data, error } = await supabase
       .from('briefs')
-      .select('id, project_id')
+      .select('id, project_id, version, raw_request, title, raw_request_hash')
       .eq('owner_id', ownerId)
       .eq('idempotency_key', idempotencyKey)
       .maybeSingle();
 
     if (error) throw mapSupabaseError(error, 'Brief');
-    return data as { id: string; project_id: string } | null;
+    return data as {
+      id: string;
+      project_id: string;
+      version: number;
+      raw_request: string;
+      title: string;
+      raw_request_hash?: string | null;
+    } | null;
+  }
+
+  /**
+   * Verifies that an idempotency-key replay matches the immutable v1 brief provenance.
+   * For edited briefs (version > 1), compares against brief_versions(version = 1) rather
+   * than the overwritten briefs.raw_request / raw_request_hash columns, and fails closed
+   * when version-1 provenance is missing.
+   */
+  async assertBriefIdempotencyMatch(
+    supabase: SupabaseClient,
+    ownerId: string,
+    params: {
+      existingBrief: {
+        id: string;
+        project_id: string;
+        version: number;
+        raw_request: string;
+        title: string;
+        raw_request_hash?: string | null;
+      };
+      incomingRawRequest: string;
+      incomingBriefHash?: string;
+      incomingCanonicalHashVersion?: number;
+      incomingTitle?: string;
+      incomingProjectId?: string;
+    }
+  ): Promise<void> {
+    const {
+      existingBrief,
+      incomingRawRequest,
+      incomingBriefHash,
+      incomingCanonicalHashVersion,
+      incomingTitle,
+      incomingProjectId,
+    } = params;
+
+    if (incomingCanonicalHashVersion !== undefined) {
+      assertSupportedCanonicalHashVersion(incomingCanonicalHashVersion);
+    }
+
+    const raiseConflict = (message = 'Idempotency-Key was already used with a different request payload'): never => {
+      throw new AppError(409, 'IDEMPOTENCY_CONFLICT', message, {
+        existingProjectId: existingBrief.project_id,
+        existingBriefId: existingBrief.id,
+      });
+    };
+
+    if (incomingProjectId && existingBrief.project_id !== incomingProjectId) {
+      raiseConflict('Idempotency-Key was already used for a different project');
+    }
+
+    const { data: v1Row, error: v1Error } = await supabase
+      .from('brief_versions')
+      .select('raw_request, title, raw_request_hash, canonical_hash_version')
+      .eq('brief_id', existingBrief.id)
+      .eq('owner_id', ownerId)
+      .eq('version', 1)
+      .maybeSingle();
+
+    if (v1Error) {
+      throw mapSupabaseError(v1Error, 'Brief versions');
+    }
+
+    // Fail closed when immutable version 1 provenance is missing, incomplete, or uses an unsupported version.
+    if (!v1Row) {
+      return raiseConflict('Original version 1 record is unavailable to verify idempotency key');
+    }
+
+    if (
+      !v1Row.raw_request_hash ||
+      v1Row.canonical_hash_version === null ||
+      v1Row.canonical_hash_version === undefined
+    ) {
+      return raiseConflict(
+        'Original version 1 canonical hash provenance is missing; cannot verify idempotency key'
+      );
+    }
+
+    if (!isSupportedCanonicalHashVersion(v1Row.canonical_hash_version)) {
+      return raiseConflict(
+        `Unsupported canonical hash version (${String(v1Row.canonical_hash_version)}) on version 1 provenance`
+      );
+    }
+
+    const storedVersion = v1Row.canonical_hash_version;
+
+    if (incomingBriefHash) {
+      const expectedVersion = incomingCanonicalHashVersion ?? CANONICAL_HASH_VERSION;
+      if (v1Row.raw_request_hash !== incomingBriefHash || storedVersion !== expectedVersion) {
+        raiseConflict();
+      }
+      return;
+    }
+
+    const verifiedV1RecordHash = computeCanonicalRequestHash(
+      [v1Row.raw_request, v1Row.title],
+      storedVersion
+    ).hash;
+    if (verifiedV1RecordHash !== v1Row.raw_request_hash) {
+      raiseConflict('Original version 1 provenance hash integrity check failed');
+    }
+
+    if (
+      computeCanonicalRequestHash([v1Row.raw_request], storedVersion).hash !==
+      computeCanonicalRequestHash([incomingRawRequest], CANONICAL_HASH_VERSION).hash
+    ) {
+      raiseConflict();
+    }
+    if (
+      incomingTitle !== undefined &&
+      computeCanonicalRequestHash([v1Row.title], storedVersion).hash !==
+        computeCanonicalRequestHash([incomingTitle], CANONICAL_HASH_VERSION).hash
+    ) {
+      raiseConflict();
+    }
   }
 
   async createBriefWithChildren(
@@ -246,6 +382,12 @@ export class BriefRepository {
     ownerId: string,
     input: CreateBriefInput
   ) {
+    const { structuredBrief } = input;
+    const { hash: rawRequestHash, version: canonicalHashVersion } = computeCanonicalRequestHash([
+      input.rawRequest,
+      structuredBrief.title,
+    ]);
+
     if (input.idempotencyKey) {
       const existing = await this.findBriefByIdempotencyKey(
         supabase,
@@ -253,6 +395,14 @@ export class BriefRepository {
         input.idempotencyKey
       );
       if (existing) {
+        await this.assertBriefIdempotencyMatch(supabase, ownerId, {
+          existingBrief: existing,
+          incomingRawRequest: input.rawRequest,
+          incomingBriefHash: rawRequestHash,
+          incomingCanonicalHashVersion: canonicalHashVersion,
+          incomingTitle: structuredBrief.title,
+          incomingProjectId: input.projectId,
+        });
         return this.getBriefById(supabase, existing.id, ownerId);
       }
     }
@@ -265,9 +415,6 @@ export class BriefRepository {
       .eq('owner_id', ownerId)
       .single();
     unwrapSingle(parentProject, parentError, 'Project');
-
-    const { structuredBrief } = input;
-    const rawRequestHash = computeRequestHash([input.rawRequest, structuredBrief.title]);
 
     const { data: createdBrief, error: briefError } = await supabase
       .from('briefs')
@@ -355,6 +502,8 @@ export class BriefRepository {
         requirements,
         deliverables,
         checklist,
+        rawRequestHash,
+        canonicalHashVersion,
       });
 
       await supabase
@@ -458,6 +607,11 @@ export class BriefRepository {
         ? stripUnownedItemIds(input.checklist, matchedChecklistIds)
         : undefined;
 
+    const nextIntelligence =
+      input.intelligence !== undefined
+        ? input.intelligence
+        : existingWithChildren.structured_analysis?.intelligence;
+
     const updatedStructuredAnalysis: StructuredBriefPayload = {
       ...(existingWithChildren.structured_analysis ?? {}),
       title: nextTitle,
@@ -472,9 +626,13 @@ export class BriefRepository {
       requirements: input.requirements ?? existingNormalizedRequirements,
       deliverables: sanitizedDeliverables ?? existingNormalizedDeliverables,
       checklist: sanitizedChecklist ?? existingNormalizedChecklist,
+      ...(nextIntelligence !== undefined ? { intelligence: nextIntelligence } : {}),
     };
 
-    const rawRequestHash = computeRequestHash([nextRawRequest, nextTitle]);
+    const { hash: rawRequestHash, version: canonicalHashVersion } = computeCanonicalRequestHash([
+      nextRawRequest,
+      nextTitle,
+    ]);
 
     // Prefer true single-transaction PostgreSQL RPC when deployed on Supabase
     if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
@@ -501,13 +659,13 @@ export class BriefRepository {
         p_replace_checklist: input.checklist !== undefined,
         p_checklist: sanitizedChecklist ?? [],
         p_change_summary: input.changeSummary ?? 'Updated project brief',
+        p_canonical_hash_version: canonicalHashVersion,
       });
 
-      if (!rpcError && rpcData) {
-        return this.getBriefById(supabase, briefId, ownerId);
-      }
-
-      if (rpcError && rpcError.code !== 'PGRST202') {
+      if (rpcError) {
+        if (rpcError.code === 'PGRST202') {
+          throw createRpcSchemaIncompatibleError('update_brief_versioned');
+        }
         if (rpcError.code === '40001' || rpcError.message.includes('VERSION_CONFLICT')) {
           throw new AppError(
             409,
@@ -515,11 +673,24 @@ export class BriefRepository {
             'Brief was modified concurrently by another request. Reload the latest version and retry.'
           );
         }
+        if (
+          rpcError.code === '23514' &&
+          rpcError.message.includes('Unsupported canonical hash version')
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', rpcError.message);
+        }
         if (rpcError.code === 'P0002') {
           throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Brief not found');
         }
         throw mapSupabaseError(rpcError, 'Brief');
       }
+
+      parseUpdateBriefRpcResult(rpcData, briefId);
+      return this.getBriefById(supabase, briefId, ownerId);
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      throw createMissingRpcCapabilityError('atomic versioned brief updates');
     }
 
     // Fallback JS path with optimistic locking BEFORE mutating child tables
@@ -544,6 +715,14 @@ export class BriefRepository {
           requirements: existingWithChildren.requirements,
           deliverables: existingWithChildren.deliverables,
           checklist: existingWithChildren.checklist,
+          rawRequestHash:
+            existingWithChildren.version > 1
+              ? (existingWithChildren.raw_request_hash ?? null)
+              : null,
+          canonicalHashVersion:
+            existingWithChildren.version > 1 && existingWithChildren.raw_request_hash
+              ? CANONICAL_HASH_VERSION
+              : null,
         });
       } catch (snapErr) {
         if (!(snapErr instanceof AppError && snapErr.code === 'DUPLICATE_RESOURCE')) {
@@ -760,6 +939,8 @@ export class BriefRepository {
         requirements: nextRequirements,
         deliverables: nextDeliverables,
         checklist: nextChecklist,
+        rawRequestHash,
+        canonicalHashVersion,
       });
     } catch (err) {
       // Best-effort revert of the brief scalar row; non-RPC JS fallback is not multi-statement
@@ -906,10 +1087,28 @@ export class BriefRepository {
       requirements: unknown[];
       deliverables: unknown[];
       checklist: unknown[];
+      rawRequestHash?: string | null;
+      canonicalHashVersion?: number | null;
     }
   ) {
-    const { brief, ownerId, changeSummary, structuredAnalysis, requirements, deliverables, checklist } =
-      params;
+    const {
+      brief,
+      ownerId,
+      changeSummary,
+      structuredAnalysis,
+      requirements,
+      deliverables,
+      checklist,
+      rawRequestHash,
+      canonicalHashVersion,
+    } = params;
+
+    const storedHash = rawRequestHash ?? null;
+    const storedHashVersion =
+      storedHash !== null ? (canonicalHashVersion ?? CANONICAL_HASH_VERSION) : null;
+    if (storedHashVersion !== null) {
+      assertSupportedCanonicalHashVersion(storedHashVersion);
+    }
 
     const { error } = await supabase.from('brief_versions').insert({
       brief_id: brief.id,
@@ -927,6 +1126,8 @@ export class BriefRepository {
       assumptions: brief.assumptions ?? [],
       open_questions: brief.open_questions ?? [],
       risks: brief.risks ?? [],
+      raw_request_hash: storedHash,
+      canonical_hash_version: storedHashVersion,
       structured_analysis: structuredAnalysis ?? null,
       snapshot: buildVersionSnapshot(brief, requirements, deliverables, checklist),
       created_by: ownerId,

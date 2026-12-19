@@ -22,8 +22,18 @@ import {
   type LegacyRequirementRow,
   type LegacyTaskRow,
 } from '../utils/brief-normalizer';
-import { computeRequestHash, escapeLikePattern } from '../utils/hash';
+import {
+  CANONICAL_HASH_VERSION,
+  assertSupportedCanonicalHashVersion,
+  computeCanonicalRequestHash,
+  escapeLikePattern,
+} from '../utils/hash';
 import { briefRepository } from './brief.repo';
+import {
+  createMissingRpcCapabilityError,
+  createRpcSchemaIncompatibleError,
+  parseSaveProjectRpcResult,
+} from './rpc-contract';
 import { mapSupabaseError, unwrapSingle } from './supabase-error';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -252,12 +262,15 @@ export class ProjectRepository {
     ownerId: string,
     input: SaveProjectInput
   ) {
-    const requestHash = computeRequestHash([
+    const { hash: requestHash, version: canonicalHashVersion } = computeCanonicalRequestHash([
       input.rawRequest,
       input.projectTitle,
       input.projectType,
     ]);
-    const briefHash = computeRequestHash([input.rawRequest, input.structuredAnalysis.title]);
+    const { hash: briefHash } = computeCanonicalRequestHash([
+      input.rawRequest,
+      input.structuredAnalysis.title,
+    ]);
 
     // Prefer single-transaction PostgreSQL RPC when deployed on Supabase
     if (typeof (supabase as { rpc?: unknown }).rpc === 'function') {
@@ -275,62 +288,30 @@ export class ProjectRepository {
         p_change_summary: input.changeSummary ?? 'Initial saved brief',
         p_idempotency_key: input.idempotencyKey ?? null,
         p_allow_duplicate: input.allowDuplicate,
+        p_canonical_hash_version: canonicalHashVersion,
       });
 
-      if (!rpcError && rpcData && typeof rpcData === 'object') {
-        const result = rpcData as {
-          projectId: string;
-          briefId?: string | null;
-          deduplicated?: boolean;
-        };
-        const project = await this.getProjectById(supabase, ownerId, result.projectId);
-        let savedBrief = project.latestBrief;
-
-        if (result.briefId) {
-          const matchedBrief = project.briefs.find((b: { id: string }) => b.id === result.briefId);
-          if (matchedBrief) {
-            const matchedReqs = project.requirements.filter(
-              (r: { brief_id?: string | null }) => !r.brief_id || r.brief_id === matchedBrief.id
-            );
-            const matchedTasks = project.tasks.filter(
-              (t: { brief_id?: string | null }) => !t.brief_id || t.brief_id === matchedBrief.id
-            );
-            const matchedChecklist = project.checklist.filter(
-              (c: { brief_id?: string | null }) => !c.brief_id || c.brief_id === matchedBrief.id
-            );
-            savedBrief = formatDetailedBrief(
-              matchedBrief,
-              matchedReqs,
-              matchedTasks,
-              matchedChecklist
-            );
-          } else {
-            const fetchedBrief = await briefRepository.getBriefById(
-              supabase,
-              result.briefId,
-              ownerId
-            );
-            savedBrief = formatDetailedBrief(
-              fetchedBrief,
-              fetchedBrief.requirements,
-              fetchedBrief.deliverables,
-              fetchedBrief.checklist
-            );
-          }
+      if (rpcError) {
+        if (rpcError.code === 'PGRST202') {
+          throw createRpcSchemaIncompatibleError('save_project_with_brief');
         }
-
-        return {
-          project,
-          brief: savedBrief,
-          deduplicated: Boolean(result.deduplicated),
-        };
-      }
-
-      if (rpcError && rpcError.code !== 'PGRST202') {
         if (rpcError.code === 'P0002') {
           throw new AppError(404, 'RESOURCE_NOT_FOUND', 'Project not found');
         }
         if (rpcError.code === '23505') {
+          const idemConflictMatch = rpcError.message.match(/^IDEMPOTENCY_CONFLICT:([^:]+):(.*)$/);
+          if (idemConflictMatch) {
+            throw new AppError(
+              409,
+              'IDEMPOTENCY_CONFLICT',
+              'Idempotency-Key was already used with a different request payload',
+              {
+                existingProjectId: idemConflictMatch[1],
+                ...(idemConflictMatch[2] ? { existingBriefId: idemConflictMatch[2] } : {}),
+              }
+            );
+          }
+
           const dupMatch = rpcError.message.match(/^DUPLICATE_(?:PROJECT|BRIEF):([^:]+):(.*)$/);
           if (dupMatch) {
             throw new AppError(
@@ -345,45 +326,62 @@ export class ProjectRepository {
               }
             );
           }
+
+          if (input.idempotencyKey) {
+            const recovered = await this.resolveExistingIdempotentSave(
+              supabase,
+              ownerId,
+              input,
+              requestHash,
+              briefHash,
+              canonicalHashVersion
+            );
+            if (recovered) {
+              return recovered;
+            }
+          }
+        }
+        if (
+          rpcError.code === '23514' &&
+          rpcError.message.includes('Unsupported canonical hash version')
+        ) {
+          throw new AppError(400, 'VALIDATION_ERROR', rpcError.message);
         }
         throw mapSupabaseError(rpcError, 'Project');
       }
+
+      const result = parseSaveProjectRpcResult(rpcData);
+      const project = await this.getProjectById(supabase, ownerId, result.projectId);
+      const savedBrief = await this.resolveBriefFromProject(
+        supabase,
+        ownerId,
+        project,
+        result.briefId
+      );
+
+      return {
+        project,
+        brief: savedBrief,
+        deduplicated: result.deduplicated,
+      };
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      throw createMissingRpcCapabilityError('atomic project saves');
     }
 
     // Fallback JS path with compensating rollback
     if (input.idempotencyKey) {
-      const { data: existingByIdem, error: idemErr } = await supabase
-        .from('projects')
-        .select('id')
-        .eq('owner_id', ownerId)
-        .eq('idempotency_key', input.idempotencyKey)
-        .maybeSingle();
-
-      if (idemErr) throw mapSupabaseError(idemErr, 'Project');
-      if (existingByIdem) {
-        const project = await this.getProjectById(supabase, ownerId, existingByIdem.id);
-        // Only treat as complete deduplicated hit if the brief was actually persisted
-        if (project.latestBrief) {
-          return {
-            project,
-            brief: project.latestBrief,
-            deduplicated: true,
-          };
-        }
-      }
-
-      const existingBrief = await briefRepository.findBriefByIdempotencyKey(
+      const existingResult = await this.resolveExistingIdempotentSave(
         supabase,
         ownerId,
-        input.idempotencyKey
+        input,
+        requestHash,
+        briefHash,
+        canonicalHashVersion
       );
-      if (existingBrief) {
-        const project = await this.getProjectById(supabase, ownerId, existingBrief.project_id);
-        return {
-          project,
-          brief: project.latestBrief,
-          deduplicated: true,
-        };
+      if (existingResult) {
+        return existingResult;
       }
     }
 
@@ -443,47 +441,68 @@ export class ProjectRepository {
 
     let resolvedProjectId: string;
     let createdNewProject = false;
-
-    if (input.projectId) {
-      const { data: ownedProject, error: ownedErr } = await supabase
-        .from('projects')
-        .select('id')
-        .eq('id', input.projectId)
-        .eq('owner_id', ownerId)
-        .single();
-      const verified = unwrapSingle<{ id: string }>(ownedProject, ownedErr, 'Project');
-      resolvedProjectId = verified.id;
-    } else {
-      const createdProject = await this.createProject(supabase, ownerId, {
-        name: input.projectTitle,
-        clientName: input.clientName,
-        projectType: input.projectType,
-        description: input.description,
-        status: input.status ?? 'active',
-        sourceRequestHash: requestHash,
-        idempotencyKey: input.idempotencyKey,
-      });
-      resolvedProjectId = createdProject.id;
-      createdNewProject = true;
-    }
-
     let createdBrief;
+
     try {
-      createdBrief = await briefRepository.createBriefWithChildren(supabase, ownerId, {
-        projectId: resolvedProjectId,
-        rawRequest: input.rawRequest,
-        structuredBrief: input.structuredAnalysis,
-        changeSummary: input.changeSummary ?? 'Initial saved brief',
-        idempotencyKey: input.idempotencyKey,
-      });
-    } catch (error) {
-      // Compensating rollback: prevent orphaned project row if brief/children/version persistence fails
-      if (createdNewProject) {
-        await supabase
+      if (input.projectId) {
+        const { data: ownedProject, error: ownedErr } = await supabase
           .from('projects')
-          .delete()
-          .eq('id', resolvedProjectId)
-          .eq('owner_id', ownerId);
+          .select('id')
+          .eq('id', input.projectId)
+          .eq('owner_id', ownerId)
+          .single();
+        const verified = unwrapSingle<{ id: string }>(ownedProject, ownedErr, 'Project');
+        resolvedProjectId = verified.id;
+      } else {
+        const createdProject = await this.createProject(supabase, ownerId, {
+          name: input.projectTitle,
+          clientName: input.clientName,
+          projectType: input.projectType,
+          description: input.description,
+          status: input.status ?? 'active',
+          sourceRequestHash: requestHash,
+          idempotencyKey: input.idempotencyKey,
+        });
+        resolvedProjectId = createdProject.id;
+        createdNewProject = true;
+      }
+
+      try {
+        createdBrief = await briefRepository.createBriefWithChildren(supabase, ownerId, {
+          projectId: resolvedProjectId,
+          rawRequest: input.rawRequest,
+          structuredBrief: input.structuredAnalysis,
+          changeSummary: input.changeSummary ?? 'Initial saved brief',
+          idempotencyKey: input.idempotencyKey,
+        });
+      } catch (error) {
+        // Compensating rollback: prevent orphaned project row if brief/children/version persistence fails
+        if (createdNewProject) {
+          await supabase
+            .from('projects')
+            .delete()
+            .eq('id', resolvedProjectId)
+            .eq('owner_id', ownerId);
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (
+        input.idempotencyKey &&
+        error instanceof AppError &&
+        error.code === 'DUPLICATE_RESOURCE'
+      ) {
+        const concurrentHit = await this.resolveExistingIdempotentSave(
+          supabase,
+          ownerId,
+          input,
+          requestHash,
+          briefHash,
+          canonicalHashVersion
+        );
+        if (concurrentHit) {
+          return concurrentHit;
+        }
       }
       throw error;
     }
@@ -491,9 +510,173 @@ export class ProjectRepository {
     const project = await this.getProjectById(supabase, ownerId, resolvedProjectId);
     return {
       project,
-      brief: createdBrief,
+      brief: formatDetailedBrief(
+        createdBrief,
+        createdBrief.requirements,
+        createdBrief.deliverables,
+        createdBrief.checklist
+      ),
       deduplicated: false,
     };
+  }
+
+  private async resolveExistingIdempotentSave(
+    supabase: SupabaseClient,
+    ownerId: string,
+    input: SaveProjectInput,
+    requestHash: string,
+    briefHash: string,
+    canonicalHashVersion: number = CANONICAL_HASH_VERSION
+  ) {
+    assertSupportedCanonicalHashVersion(canonicalHashVersion);
+
+    if (!input.idempotencyKey) {
+      return null;
+    }
+
+    const [existingBrief, existingProjRes] = await Promise.all([
+      briefRepository.findBriefByIdempotencyKey(supabase, ownerId, input.idempotencyKey),
+      supabase
+        .from('projects')
+        .select('id, name, source_request_hash')
+        .eq('owner_id', ownerId)
+        .eq('idempotency_key', input.idempotencyKey)
+        .maybeSingle(),
+    ]);
+
+    if (existingProjRes.error) {
+      throw mapSupabaseError(existingProjRes.error, 'Project');
+    }
+
+    const existingProjectRow = existingProjRes.data as {
+      id: string;
+      name: string;
+      source_request_hash?: string | null;
+    } | null;
+
+    if (!existingBrief && !existingProjectRow) {
+      return null;
+    }
+
+    const matchedProjectId = existingBrief?.project_id ?? existingProjectRow!.id;
+
+    if (input.projectId && matchedProjectId !== input.projectId) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'Idempotency-Key was already used for a different project',
+        {
+          existingProjectId: matchedProjectId,
+          ...(existingBrief ? { existingBriefId: existingBrief.id } : {}),
+        }
+      );
+    }
+
+    if (existingProjectRow && !input.projectId) {
+      if (
+        !existingProjectRow.source_request_hash ||
+        existingProjectRow.source_request_hash !== requestHash
+      ) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          existingProjectRow.source_request_hash
+            ? 'Idempotency-Key was already used with a different project request'
+            : 'Original project canonical hash provenance is missing; cannot verify idempotency key',
+          {
+            existingProjectId: existingProjectRow.id,
+            ...(existingBrief ? { existingBriefId: existingBrief.id } : {}),
+          }
+        );
+      }
+    }
+
+    const project = await this.getProjectById(supabase, ownerId, matchedProjectId);
+
+    if (existingBrief) {
+      await briefRepository.assertBriefIdempotencyMatch(supabase, ownerId, {
+        existingBrief,
+        incomingRawRequest: input.rawRequest,
+        incomingBriefHash: briefHash,
+        incomingCanonicalHashVersion: canonicalHashVersion,
+        incomingTitle: input.structuredAnalysis.title,
+        incomingProjectId: input.projectId,
+      });
+
+      const brief = await this.resolveBriefFromProject(supabase, ownerId, project, existingBrief.id);
+      return {
+        project,
+        brief,
+        deduplicated: true,
+      };
+    }
+
+    // Legacy or project-only idempotency hit: only treat as complete replay if a brief exists
+    const fallbackBriefRow =
+      [...project.briefs].sort((a: { created_at: string; version: number }, b: { created_at: string; version: number }) =>
+        a.created_at !== b.created_at ? (a.created_at < b.created_at ? -1 : 1) : a.version - b.version
+      )[0] ?? null;
+
+    if (fallbackBriefRow) {
+      await briefRepository.assertBriefIdempotencyMatch(supabase, ownerId, {
+        existingBrief: fallbackBriefRow,
+        incomingRawRequest: input.rawRequest,
+        incomingBriefHash: briefHash,
+        incomingCanonicalHashVersion: canonicalHashVersion,
+        incomingTitle: input.structuredAnalysis.title,
+        incomingProjectId: input.projectId,
+      });
+
+      const brief = await this.resolveBriefFromProject(
+        supabase,
+        ownerId,
+        project,
+        fallbackBriefRow.id
+      );
+      return {
+        project,
+        brief,
+        deduplicated: true,
+      };
+    }
+
+    throw new AppError(
+      409,
+      'IDEMPOTENCY_CONFLICT',
+      'Idempotency-Key matched an existing project without an associated brief',
+      {
+        existingProjectId: existingProjectRow!.id,
+      }
+    );
+  }
+
+  private async resolveBriefFromProject(
+    supabase: SupabaseClient,
+    ownerId: string,
+    project: Awaited<ReturnType<ProjectRepository['getProjectById']>>,
+    briefId: string
+  ) {
+    const matchedBrief = project.briefs.find((b: { id: string }) => b.id === briefId);
+    if (matchedBrief) {
+      const matchedReqs = project.requirements.filter(
+        (r: { brief_id?: string | null }) => !r.brief_id || r.brief_id === matchedBrief.id
+      );
+      const matchedTasks = project.tasks.filter(
+        (t: { brief_id?: string | null }) => !t.brief_id || t.brief_id === matchedBrief.id
+      );
+      const matchedChecklist = project.checklist.filter(
+        (c: { brief_id?: string | null }) => !c.brief_id || c.brief_id === matchedBrief.id
+      );
+      return formatDetailedBrief(matchedBrief, matchedReqs, matchedTasks, matchedChecklist);
+    }
+
+    const fetchedBrief = await briefRepository.getBriefById(supabase, briefId, ownerId);
+    return formatDetailedBrief(
+      fetchedBrief,
+      fetchedBrief.requirements,
+      fetchedBrief.deliverables,
+      fetchedBrief.checklist
+    );
   }
 
   async updateProject(
@@ -567,6 +750,9 @@ export class ProjectRepository {
                 ...(input.structuredAnalysis.checklist !== undefined
                   ? { checklist: input.structuredAnalysis.checklist }
                   : {}),
+                ...(input.structuredAnalysis.intelligence !== undefined
+                  ? { intelligence: input.structuredAnalysis.intelligence }
+                  : {}),
               }
             : {}),
           changeSummary:
@@ -595,6 +781,9 @@ export class ProjectRepository {
             assumptions: input.structuredAnalysis.assumptions ?? [],
             openQuestions: input.structuredAnalysis.openQuestions ?? [],
             risks: input.structuredAnalysis.risks ?? [],
+            ...(input.structuredAnalysis.intelligence !== undefined
+              ? { intelligence: input.structuredAnalysis.intelligence }
+              : {}),
           },
           changeSummary: input.changeSummary ?? 'Initial saved brief',
         });
@@ -743,12 +932,35 @@ export class ProjectRepository {
     return unwrapSingle(data, error, 'Project version');
   }
 
+  private async verifyOptionalBriefOwnership(
+    supabase: SupabaseClient,
+    ownerId: string,
+    projectId: string,
+    briefId?: string | null
+  ): Promise<void> {
+    if (briefId === undefined || briefId === null) {
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('briefs')
+      .select('id')
+      .eq('id', briefId)
+      .eq('project_id', projectId)
+      .eq('owner_id', ownerId)
+      .single();
+
+    unwrapSingle(data, error, 'Brief');
+  }
+
   async addRequirement(
     supabase: SupabaseClient,
     ownerId: string,
     projectId: string,
     input: CreateRequirementInput
   ) {
+    await this.verifyOptionalBriefOwnership(supabase, ownerId, projectId, input.briefId);
+
     const { data, error } = await supabase
       .from('requirements')
       .insert({
@@ -769,7 +981,8 @@ export class ProjectRepository {
   async updateRequirement(
     supabase: SupabaseClient,
     requirementId: string,
-    input: UpdateRequirementInput
+    input: UpdateRequirementInput,
+    userId?: string
   ) {
     const payload: Record<string, unknown> = {};
     if (input.title !== undefined) payload.title = input.title;
@@ -777,12 +990,15 @@ export class ProjectRepository {
     if (input.category !== undefined) payload.category = input.category;
     if (input.priority !== undefined) payload.priority = input.priority;
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('requirements')
       .update(payload)
-      .eq('id', requirementId)
-      .select('*')
-      .single();
+      .eq('id', requirementId);
+    if (userId) {
+      query = query.eq('owner_id', userId);
+    }
+
+    const { data, error } = await query.select('*').single();
 
     return unwrapSingle(data, error, 'Requirement');
   }
@@ -793,6 +1009,8 @@ export class ProjectRepository {
     projectId: string,
     input: CreateTaskInput
   ) {
+    await this.verifyOptionalBriefOwnership(supabase, ownerId, projectId, input.briefId);
+
     const { data, error } = await supabase
       .from('tasks')
       .insert({
@@ -812,7 +1030,12 @@ export class ProjectRepository {
     return unwrapSingle(data, error, 'Task');
   }
 
-  async updateTask(supabase: SupabaseClient, taskId: string, input: UpdateTaskInput) {
+  async updateTask(
+    supabase: SupabaseClient,
+    taskId: string,
+    input: UpdateTaskInput,
+    userId?: string
+  ) {
     const payload: Record<string, unknown> = {};
     if (input.title !== undefined) payload.title = input.title;
     if (input.description !== undefined) payload.description = input.description;
@@ -823,12 +1046,15 @@ export class ProjectRepository {
     if (input.estimatedEffort !== undefined) payload.estimated_effort = input.estimatedEffort;
     if (input.dueDate !== undefined) payload.due_date = input.dueDate;
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('tasks')
       .update(payload)
-      .eq('id', taskId)
-      .select('*')
-      .single();
+      .eq('id', taskId);
+    if (userId) {
+      query = query.eq('owner_id', userId);
+    }
+
+    const { data, error } = await query.select('*').single();
 
     return unwrapSingle(data, error, 'Task');
   }
@@ -839,6 +1065,8 @@ export class ProjectRepository {
     projectId: string,
     input: CreateChecklistItemInput
   ) {
+    await this.verifyOptionalBriefOwnership(supabase, ownerId, projectId, input.briefId);
+
     const { data, error } = await supabase
       .from('checklist_items')
       .insert({
@@ -858,7 +1086,8 @@ export class ProjectRepository {
   async updateChecklistItem(
     supabase: SupabaseClient,
     itemId: string,
-    input: UpdateChecklistItemInput
+    input: UpdateChecklistItemInput,
+    userId?: string
   ) {
     const payload: Record<string, unknown> = {};
     if (input.label !== undefined) payload.label = input.label;
@@ -866,12 +1095,15 @@ export class ProjectRepository {
     if (input.isRequired !== undefined) payload.is_required = input.isRequired;
     if (input.isCompleted !== undefined) payload.is_completed = input.isCompleted;
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('checklist_items')
       .update(payload)
-      .eq('id', itemId)
-      .select('*')
-      .single();
+      .eq('id', itemId);
+    if (userId) {
+      query = query.eq('owner_id', userId);
+    }
+
+    const { data, error } = await query.select('*').single();
 
     return unwrapSingle(data, error, 'Checklist item');
   }

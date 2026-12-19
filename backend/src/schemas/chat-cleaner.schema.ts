@@ -24,6 +24,7 @@ export const cleanedRequirementSchema = z.object({
   category: requirementCategorySchema,
   priority: priorityLevelSchema,
   status: z.enum(['explicit', 'assumption', 'contradictory']),
+  demotedFromConfirmed: z.boolean().optional(),
   speaker: z.string().trim().max(120).optional(),
   sourceQuote: z.string().trim().max(500).optional(),
 });
@@ -35,10 +36,16 @@ export const cleanedDeliverableSchema = z.object({
   sourceQuote: z.string().trim().max(500).optional(),
 });
 
+export const deadlineStatusSchema = z.enum(['active', 'superseded', 'tentative']);
+
 export const cleanedDeadlineSchema = z.object({
   item: z.string().trim().min(2).max(300),
   dateOrTimeframe: z.string().trim().min(1).max(200),
   isHardDeadline: z.boolean(),
+  status: deadlineStatusSchema.optional(),
+  supersedesNote: z.string().trim().max(500).optional(),
+  messageRef: z.string().trim().max(120).optional(),
+  contextNote: z.string().trim().max(500).optional(),
   speaker: z.string().trim().max(120).optional(),
   sourceQuote: z.string().trim().max(500).optional(),
 });
@@ -95,8 +102,26 @@ export const cleanedChatModelOutputSchema = z.object({
   cleanedBriefInput: z.string().trim().min(10).max(25000),
 });
 
+export const chatUnverifiedClaimWarningSchema = z.object({
+  sourceId: z.string().trim().min(1),
+  sourceType: z.enum([
+    'project_requirement',
+    'deliverable',
+    'deadline',
+    'client_expectation',
+    'technical_requirement',
+    'budget_information',
+    'constraint',
+    'contradiction',
+  ]),
+  quote: z.string(),
+  reason: z.string().trim().min(1),
+});
+
 export const cleanedChatResultSchema = cleanedChatModelOutputSchema.extend({
   sourceType: chatSourceTypeSchema,
+  verifiedQuoteRate: z.number().min(0).max(1).optional(),
+  unverifiedClaimWarnings: z.array(chatUnverifiedClaimWarningSchema).optional(),
   modelMetadata: z
     .object({
       provider: z.string().min(1),

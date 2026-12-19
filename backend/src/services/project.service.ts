@@ -79,17 +79,23 @@ export class ProjectService {
   updateRequirement(
     supabase: SupabaseClient,
     requirementId: string,
-    input: UpdateRequirementInput
+    input: UpdateRequirementInput,
+    userId?: string
   ) {
-    return projectRepository.updateRequirement(supabase, requirementId, input);
+    return projectRepository.updateRequirement(supabase, requirementId, input, userId);
   }
 
   addTask(supabase: SupabaseClient, userId: string, projectId: string, input: CreateTaskInput) {
     return projectRepository.addTask(supabase, userId, projectId, input);
   }
 
-  updateTask(supabase: SupabaseClient, taskId: string, input: UpdateTaskInput) {
-    return projectRepository.updateTask(supabase, taskId, input);
+  updateTask(
+    supabase: SupabaseClient,
+    taskId: string,
+    input: UpdateTaskInput,
+    userId?: string
+  ) {
+    return projectRepository.updateTask(supabase, taskId, input, userId);
   }
 
   addChecklistItem(
@@ -104,9 +110,10 @@ export class ProjectService {
   updateChecklistItem(
     supabase: SupabaseClient,
     itemId: string,
-    input: UpdateChecklistItemInput
+    input: UpdateChecklistItemInput,
+    userId?: string
   ) {
-    return projectRepository.updateChecklistItem(supabase, itemId, input);
+    return projectRepository.updateChecklistItem(supabase, itemId, input, userId);
   }
 }
 

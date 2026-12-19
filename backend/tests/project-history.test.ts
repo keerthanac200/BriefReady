@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
+import path from 'node:path';
 import { after, beforeEach, describe, it } from 'node:test';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApp } from '../src/app';
@@ -12,6 +14,9 @@ import {
   updateBrief,
 } from '../src/controllers/brief.controller';
 import {
+  addChecklistItem,
+  addRequirement,
+  addTask,
   createProject,
   deleteProject,
   getProjectById,
@@ -33,7 +38,10 @@ import {
   updateBriefBodySchema,
 } from '../src/schemas/brief.schema';
 import {
+  createChecklistItemBodySchema,
   createProjectBodySchema,
+  createRequirementBodySchema,
+  createTaskBodySchema,
   getProjectVersionQuerySchema,
   listProjectsQuerySchema,
   listProjectVersionsQuerySchema,
@@ -46,6 +54,7 @@ import { createRateLimiter } from '../src/middlewares/rate-limit.middleware';
 import { projectRepository } from '../src/repositories/project.repo';
 import { briefService } from '../src/services/brief.service';
 import type { AiAnalysisResult } from '../src/types/ai-contract.types';
+import { computeRequestHash } from '../src/utils/hash';
 import {
   createMockDatabase,
   createMockSupabaseClient,
@@ -167,6 +176,21 @@ function createTestServer(db: MockDatabase, aiMock: AiAnalyzer) {
     '/api/projects/:projectId/versions/:version',
     validateRequest({ params: projectVersionParamSchema, query: getProjectVersionQuerySchema }),
     getProjectVersion
+  );
+  app.post(
+    '/api/projects/:projectId/requirements',
+    validateRequest({ params: projectIdParamSchema, body: createRequirementBodySchema }),
+    addRequirement
+  );
+  app.post(
+    '/api/projects/:projectId/tasks',
+    validateRequest({ params: projectIdParamSchema, body: createTaskBodySchema }),
+    addTask
+  );
+  app.post(
+    '/api/projects/:projectId/checklist',
+    validateRequest({ params: projectIdParamSchema, body: createChecklistItemBodySchema }),
+    addChecklistItem
   );
 
   app.use(errorHandler);
@@ -1018,6 +1042,984 @@ describe('Round 3 Feature 1: Project Saving, History, Versioning & Deletion', ()
     assert.equal(result.brief?.version, 1);
     assert.equal(result.brief?.title, 'Newly Attached Brief v1');
     assert.equal(result.brief?.structuredAnalysis.title, 'Newly Attached Brief v1');
+  });
+
+  it('hardens JS fallback saveProjectWithBrief() with formatDetailedBrief() and matches exact existingBrief.id on idempotency replay', async () => {
+    const jsClient = createMockSupabaseClient(db, USER_A);
+    const now = new Date().toISOString();
+
+    // 1. Initial project + brief creation over JS fallback returns formatDetailedBrief fields (rawRequest + structuredAnalysis.intelligence)
+    const firstCreate = await projectRepository.saveProjectWithBrief(jsClient, USER_A, {
+      projectTitle: 'JS Fallback Multi-Brief Project',
+      rawRequest: 'Initial brief raw request for multi-brief idempotency verification.',
+      structuredAnalysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Primary Brief v2 Title',
+        intelligence: {
+          meta: {
+            analysisId: 'analysis-js-v2',
+            analyzedAt: now,
+            modelUsed: 'gemini-3.5-flash-lite',
+            verifiedQuoteRate: 0.88,
+          },
+          requirements: { confirmed: [], unclear: [] },
+          unverifiedClaimWarnings: [],
+        },
+      },
+      idempotencyKey: 'idem-proj-primary',
+      allowDuplicate: false,
+    });
+
+    assert.equal(firstCreate.deduplicated, false);
+    const projectId = firstCreate.project.id;
+    const primaryBriefId = firstCreate.brief!.id;
+    assert.equal(firstCreate.brief?.rawRequest, 'Initial brief raw request for multi-brief idempotency verification.');
+    assert.equal(firstCreate.brief?.structuredAnalysis.title, 'Primary Brief v2 Title');
+    assert.equal(firstCreate.brief?.structuredAnalysis.intelligence?.meta.verifiedQuoteRate, 0.88);
+
+    // Bump primary brief to version 2 so project.latestBrief always selects primaryBriefId
+    const briefRow = db.briefs.find((b) => b.id === primaryBriefId);
+    assert.ok(briefRow);
+    briefRow.version = 2;
+
+    // 2. Attach a second v1 brief under the same project with its own idempotencyKey
+    const secondAttachInput = {
+      projectId,
+      projectTitle: 'JS Fallback Multi-Brief Project',
+      rawRequest: 'Second v1 brief raw request attached with its own idempotency key.',
+      structuredAnalysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Secondary Brief v1 Title',
+        intelligence: {
+          meta: {
+            analysisId: 'analysis-js-secondary-v1',
+            analyzedAt: now,
+            modelUsed: 'gemini-3.5-flash-lite',
+            verifiedQuoteRate: 0.92,
+          },
+          requirements: { confirmed: [], unclear: [] },
+          unverifiedClaimWarnings: [],
+        },
+      },
+      idempotencyKey: 'idem-brief-secondary',
+      allowDuplicate: true,
+    };
+
+    const secondCreate = await projectRepository.saveProjectWithBrief(
+      jsClient,
+      USER_A,
+      secondAttachInput
+    );
+    assert.equal(secondCreate.deduplicated, false);
+    const secondaryBriefId = secondCreate.brief!.id;
+    assert.notEqual(secondaryBriefId, primaryBriefId);
+    assert.equal(secondCreate.project.latestBrief?.id, primaryBriefId);
+    assert.equal(secondCreate.brief?.version, 1);
+    assert.equal(
+      secondCreate.brief?.rawRequest,
+      'Second v1 brief raw request attached with its own idempotency key.'
+    );
+    assert.equal(secondCreate.brief?.structuredAnalysis.title, 'Secondary Brief v1 Title');
+    assert.equal(
+      secondCreate.brief?.structuredAnalysis.intelligence?.meta.analysisId,
+      'analysis-js-secondary-v1'
+    );
+
+    // 3. Replay with idem-brief-secondary hits existingBrief branch and must return secondaryBriefId (NOT latestBrief v2 primaryBriefId)
+    const secondReplay = await projectRepository.saveProjectWithBrief(
+      jsClient,
+      USER_A,
+      secondAttachInput
+    );
+    assert.equal(secondReplay.deduplicated, true);
+    assert.equal(secondReplay.project.latestBrief?.id, primaryBriefId);
+    assert.equal(secondReplay.brief?.id, secondaryBriefId);
+    assert.equal(secondReplay.brief?.version, 1);
+    assert.equal(
+      secondReplay.brief?.rawRequest,
+      'Second v1 brief raw request attached with its own idempotency key.'
+    );
+    assert.equal(secondReplay.brief?.structuredAnalysis.title, 'Secondary Brief v1 Title');
+    assert.equal(
+      secondReplay.brief?.structuredAnalysis.intelligence?.meta.analysisId,
+      'analysis-js-secondary-v1'
+    );
+
+    // 4. Even if secondary brief later reaches version 3, replaying idem-proj-primary still returns primaryBriefId
+    const secondBriefRow = db.briefs.find((b) => b.id === secondaryBriefId);
+    assert.ok(secondBriefRow);
+    secondBriefRow.version = 3;
+
+    const primaryReplay = await projectRepository.saveProjectWithBrief(jsClient, USER_A, {
+      projectTitle: 'JS Fallback Multi-Brief Project',
+      rawRequest: 'Initial brief raw request for multi-brief idempotency verification.',
+      structuredAnalysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Primary Brief v2 Title',
+      },
+      idempotencyKey: 'idem-proj-primary',
+      allowDuplicate: false,
+    });
+    assert.equal(primaryReplay.deduplicated, true);
+    assert.equal(primaryReplay.project.latestBrief?.id, secondaryBriefId);
+    assert.equal(primaryReplay.brief?.id, primaryBriefId);
+    assert.equal(primaryReplay.brief?.structuredAnalysis.title, 'Primary Brief v2 Title');
+  });
+
+  it('validates edited-brief idempotency against immutable v1 provenance and fails closed when v1 snapshot is missing', async () => {
+    const originalRaw = 'Build an onboarding portal with role-based permissions and audit logs.';
+    const editedRaw = 'Edited v2 scope: add native iOS app and multi-region SSO cluster.';
+    const initialPayload = {
+      projectTitle: 'Edited Idem Portal',
+      clientName: 'Acme Corp',
+      projectType: 'Web App',
+      rawRequest: originalRaw,
+      structuredAnalysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Edited Idem Brief v1',
+      },
+      idempotencyKey: 'edited-idem-key-1',
+      allowDuplicate: false,
+    };
+
+    const saveRes = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify(initialPayload),
+    });
+    assert.equal(saveRes.status, 201);
+    const saved = (await saveRes.json()) as any;
+    const projectId = saved.data.project.id as string;
+    const briefId = saved.data.brief.id as string;
+
+    // Edit brief to v2 (mutates briefs.raw_request, briefs.title, and briefs.raw_request_hash)
+    const patchRes = await fetch(`${baseUrl}/api/briefs/${briefId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        rawRequest: editedRaw,
+        title: 'Edited Idem Brief v2',
+        summary: 'Updated executive summary for v2 edited brief.',
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(((await patchRes.json()) as any).data.version, 2);
+
+    // 1. Legitimate retry with original v1 request succeeds (200 deduplicated: true) even though brief is now v2
+    const retryV1Save = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify(initialPayload),
+    });
+    assert.equal(retryV1Save.status, 200);
+    const retryV1Body = (await retryV1Save.json()) as any;
+    assert.equal(retryV1Body.data.deduplicated, true);
+    assert.equal(retryV1Body.data.brief.id, briefId);
+
+    const retryAnalyzeV1 = await fetch(`${baseUrl}/api/briefs/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        rawRequest: originalRaw,
+        save: true,
+        idempotencyKey: 'edited-idem-key-1',
+      }),
+    });
+    assert.equal(retryAnalyzeV1.status, 200);
+    const retryAnalyzeV1Body = (await retryAnalyzeV1.json()) as any;
+    assert.equal(retryAnalyzeV1Body.data.deduplicated, true);
+    assert.equal(retryAnalyzeV1Body.data.briefId, briefId);
+
+    // 2. Reusing key with v2 edited text OR brand-new text rejects with 409 IDEMPOTENCY_CONFLICT (both /projects/save & /briefs/analyze)
+    for (const conflictingRaw of [editedRaw, 'Brand new unrelated crypto exchange project request.']) {
+      const saveConflict = await fetch(`${baseUrl}/api/projects/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+        body: JSON.stringify({
+          ...initialPayload,
+          rawRequest: conflictingRaw,
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: conflictingRaw === editedRaw ? 'Edited Idem Brief v2' : 'Unrelated Brief',
+          },
+        }),
+      });
+      assert.equal(saveConflict.status, 409);
+      const saveConflictBody = (await saveConflict.json()) as any;
+      assert.equal(saveConflictBody.error.code, 'IDEMPOTENCY_CONFLICT');
+
+      const analyzeConflict = await fetch(`${baseUrl}/api/briefs/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+        body: JSON.stringify({
+          rawRequest: conflictingRaw,
+          save: true,
+          idempotencyKey: 'edited-idem-key-1',
+        }),
+      });
+      assert.equal(analyzeConflict.status, 409);
+      const analyzeConflictBody = (await analyzeConflict.json()) as any;
+      assert.equal(analyzeConflictBody.error.code, 'IDEMPOTENCY_CONFLICT');
+    }
+
+    assert.equal(db.projects.length, 1);
+    assert.equal(db.briefs.length, 1);
+
+    // 3. Edited brief (version > 1) missing its immutable v1 snapshot fails closed without inventing a hash
+    db.brief_versions = db.brief_versions.filter(
+      (v) => !(v.brief_id === briefId && v.version === 1)
+    );
+    const missingV1Res = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify(initialPayload),
+    });
+    assert.equal(missingV1Res.status, 409);
+    assert.equal(((await missingV1Res.json()) as any).error.code, 'IDEMPOTENCY_CONFLICT');
+
+    // 4. Legacy unhashed v1 brief (no stored provenance): fails closed without inventing a hash
+    const jsClient = createMockSupabaseClient(db, USER_A);
+    const legacyProjectId = '77777777-7777-4777-8777-777777777771';
+    const legacyBriefId = '77777777-7777-4777-8777-777777777772';
+    const legacyRaw = 'Legacy unhashed brief request text stored without SHA-256 hash.';
+    db.projects.push({
+      id: legacyProjectId,
+      owner_id: USER_A,
+      name: 'Legacy Unhashed Project',
+      client_name: null,
+      description: null,
+      project_type: null,
+      status: 'active',
+      source_request_hash: null,
+      idempotency_key: 'legacy-unhashed-key',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    db.briefs.push({
+      id: legacyBriefId,
+      project_id: legacyProjectId,
+      owner_id: USER_A,
+      raw_request: legacyRaw,
+      title: 'Legacy Unhashed Brief',
+      summary: 'Legacy summary text for unhashed idempotency check.',
+      problem_statement: 'Legacy problem statement.',
+      target_audience: null,
+      goals: [],
+      scope: { inScope: [], outOfScope: [] },
+      assumptions: [],
+      open_questions: [],
+      risks: [],
+      structured_analysis: null,
+      raw_request_hash: null,
+      idempotency_key: 'legacy-unhashed-key',
+      approval_status: 'draft',
+      version: 1,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    await assert.rejects(
+      () =>
+        projectRepository.saveProjectWithBrief(jsClient, USER_A, {
+          projectTitle: 'Legacy Unhashed Project',
+          rawRequest: legacyRaw,
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: 'Legacy Unhashed Brief',
+          },
+          idempotencyKey: 'legacy-unhashed-key',
+          allowDuplicate: false,
+        }),
+      { code: 'IDEMPOTENCY_CONFLICT', statusCode: 409 }
+    );
+
+    await assert.rejects(
+      () =>
+        projectRepository.saveProjectWithBrief(jsClient, USER_A, {
+          projectTitle: 'Legacy Unhashed Project',
+          rawRequest: 'Tampered legacy request using same key.',
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: 'Legacy Unhashed Brief',
+          },
+          idempotencyKey: 'legacy-unhashed-key',
+          allowDuplicate: false,
+        }),
+      { code: 'IDEMPOTENCY_CONFLICT', statusCode: 409 }
+    );
+    assert.notEqual(projectId, legacyProjectId);
+  });
+
+  it('recovers cleanly from concurrent same-key 23505 races in JS fallback/RPC and passes Migration 007 SQL hardening checks', async () => {
+    // 1. Verify Migration 007 SQL hardening properties without modifying Migration 006
+    const migration007Sql = readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/007_idempotency_hardening.sql'),
+      'utf8'
+    );
+    assert.match(migration007Sql, /CREATE OR REPLACE FUNCTION public\.save_project_with_brief\(/);
+    assert.match(migration007Sql, /CREATE OR REPLACE FUNCTION public\.update_brief_versioned\(/);
+    assert.match(migration007Sql, /SECURITY INVOKER/);
+    assert.match(migration007Sql, /pg_advisory_xact_lock\(/);
+    assert.match(migration007Sql, /idx_projects_owner_idempotency/);
+    assert.match(migration007Sql, /idx_briefs_owner_idempotency/);
+    assert.match(migration007Sql, /FROM public\.brief_versions bv/);
+    assert.match(migration007Sql, /bv\.version = 1/);
+    assert.match(migration007Sql, /bv\.raw_request_hash/);
+    assert.match(migration007Sql, /bv\.canonical_hash_version/);
+    assert.match(migration007Sql, /p_canonical_hash_version/);
+    assert.match(migration007Sql, /trg_protect_brief_version_provenance/);
+    assert.doesNotMatch(migration007Sql, /sha256\(/);
+    assert.match(migration007Sql, /IDEMPOTENCY_CONFLICT/);
+    assert.match(migration007Sql, /jsonb_build_object\('intelligence'/);
+
+    const jsClient = createMockSupabaseClient(db, USER_A);
+    const raceInput = {
+      projectTitle: 'Concurrent Retry Portal',
+      clientName: 'Concurrent Co',
+      projectType: 'Web App',
+      rawRequest: 'Build a concurrency-safe billing portal with webhook retries.',
+      structuredAnalysis: {
+        ...SAMPLE_ANALYSIS,
+        title: 'Concurrent Retry Brief',
+      },
+      idempotencyKey: 'concurrent-race-key-1',
+      allowDuplicate: false,
+    };
+
+    // 2. Simulate RPC raising IDEMPOTENCY_CONFLICT -> maps to 409 IDEMPOTENCY_CONFLICT
+    const baseClient = createMockSupabaseClient(db, USER_A) as any;
+    const conflictRpcClient = {
+      from: baseClient.from.bind(baseClient),
+      rpc: async () => ({
+        data: null,
+        error: {
+          code: '23505',
+          message: 'IDEMPOTENCY_CONFLICT:proj-1:brief-1',
+        },
+      }),
+    } as any;
+    await assert.rejects(
+      () => projectRepository.saveProjectWithBrief(conflictRpcClient, USER_A, raceInput),
+      { code: 'IDEMPOTENCY_CONFLICT', statusCode: 409 }
+    );
+
+    // 3. Simulate JS fallback concurrent race where T1 commits right before T2's projects.insert() hits PG 23505
+    let simulatedRaceOnce = true;
+    const raceJsClient = {
+      from(table: string) {
+        if (table === 'projects') {
+          const qb = baseClient.from('projects');
+          const origInsert = qb.insert.bind(qb);
+          qb.insert = (rows: any) => {
+            if (simulatedRaceOnce) {
+              simulatedRaceOnce = false;
+              // Simulate T1 winning concurrently before T2 hits unique index 23505
+              return {
+                select: () => ({
+                  single: async () => {
+                    await projectRepository.saveProjectWithBrief(jsClient, USER_A, raceInput);
+                    return {
+                      data: null,
+                      error: {
+                        code: '23505',
+                        message:
+                          'duplicate key value violates unique constraint "idx_projects_owner_idempotency"',
+                      },
+                    };
+                  },
+                }),
+              };
+            }
+            return origInsert(rows);
+          };
+          return qb;
+        }
+        return baseClient.from(table);
+      },
+    } as any;
+
+    const winnerSafeResult = await projectRepository.saveProjectWithBrief(
+      raceJsClient,
+      USER_A,
+      raceInput
+    );
+    assert.equal(winnerSafeResult.deduplicated, true);
+    assert.equal(winnerSafeResult.brief?.structuredAnalysis.title, 'Concurrent Retry Brief');
+    assert.equal(db.projects.length, 1);
+    assert.equal(db.briefs.length, 1);
+
+    // Same 23505 concurrent race with a different payload must still reject with 409 IDEMPOTENCY_CONFLICT
+    let simulatedMismatchRace = true;
+    const mismatchRaceJsClient = {
+      from(table: string) {
+        if (table === 'projects') {
+          const qb = baseClient.from('projects');
+          const origInsert = qb.insert.bind(qb);
+          qb.insert = (rows: any) => {
+            if (simulatedMismatchRace) {
+              simulatedMismatchRace = false;
+              return {
+                select: () => ({
+                  single: async () => ({
+                    data: null,
+                    error: {
+                      code: '23505',
+                      message:
+                        'duplicate key value violates unique constraint "idx_projects_owner_idempotency"',
+                    },
+                  }),
+                }),
+              };
+            }
+            return origInsert(rows);
+          };
+          return qb;
+        }
+        return baseClient.from(table);
+      },
+    } as any;
+
+    await assert.rejects(
+      () =>
+        projectRepository.saveProjectWithBrief(mismatchRaceJsClient, USER_A, {
+          ...raceInput,
+          rawRequest: 'Different conflicting concurrent payload.',
+        }),
+      { code: 'IDEMPOTENCY_CONFLICT', statusCode: 409 }
+    );
+  });
+
+  it('fails closed with 409 IDEMPOTENCY_CONFLICT (never brief:null or DUPLICATE_RESOURCE) when an idempotency key matches an existing project without an associated brief', async () => {
+    const orphanProjectId = '88888888-8888-4888-8888-888888888881';
+    const rawRequest = 'Orphan project original request text without persisted brief.';
+    const projectTitle = 'Orphan Idempotent Project';
+    const projectType = 'Web App';
+    const idemKey = 'orphan-proj-idem-key-1';
+
+    // Static check confirming Migration 007 explicitly fails closed on v_brief_rec.id IS NULL
+    const migration007Sql = readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/007_idempotency_hardening.sql'),
+      'utf8'
+    );
+    assert.match(migration007Sql, /IF v_brief_rec\.id IS NULL THEN\s+RAISE EXCEPTION 'IDEMPOTENCY_CONFLICT:%:%'/);
+
+    db.projects.push({
+      id: orphanProjectId,
+      owner_id: USER_A,
+      name: projectTitle,
+      client_name: 'Acme Corp',
+      description: null,
+      project_type: projectType,
+      status: 'active',
+      source_request_hash: computeRequestHash([rawRequest, projectTitle, projectType]),
+      idempotency_key: idemKey,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    assert.equal(db.briefs.length, 0);
+
+    // 1. JS fallback over HTTP: matching payload MUST return 409 IDEMPOTENCY_CONFLICT (not 200 brief:null or 409 DUPLICATE_RESOURCE)
+    const jsMatchingRes = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        projectTitle,
+        clientName: 'Acme Corp',
+        projectType,
+        rawRequest,
+        structuredAnalysis: {
+          ...SAMPLE_ANALYSIS,
+          title: 'Orphan Brief Title',
+        },
+        idempotencyKey: idemKey,
+        allowDuplicate: false,
+      }),
+    });
+    assert.equal(jsMatchingRes.status, 409);
+    const jsMatchingBody = (await jsMatchingRes.json()) as any;
+    assert.equal(jsMatchingBody.error.code, 'IDEMPOTENCY_CONFLICT');
+    assert.equal(jsMatchingBody.error.details.existingProjectId, orphanProjectId);
+
+    // 2. JS fallback over HTTP: mismatching payload MUST return 409 IDEMPOTENCY_CONFLICT
+    const jsMismatchRes = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        projectTitle: 'Different Title For Orphan Key',
+        clientName: 'Acme Corp',
+        projectType,
+        rawRequest: 'Tampered request attempting to reuse orphan idempotency key.',
+        structuredAnalysis: {
+          ...SAMPLE_ANALYSIS,
+          title: 'Tampered Brief Title',
+        },
+        idempotencyKey: idemKey,
+        allowDuplicate: false,
+      }),
+    });
+    assert.equal(jsMismatchRes.status, 409);
+    const jsMismatchBody = (await jsMismatchRes.json()) as any;
+    assert.equal(jsMismatchBody.error.code, 'IDEMPOTENCY_CONFLICT');
+
+    // Confirm no duplicate projects or briefs were created
+    assert.equal(db.projects.length, 1);
+    assert.equal(db.briefs.length, 0);
+
+    // 3. Simulated Migration 007 SQL RPC behavior for matching & mismatching payloads on briefless idempotency hit
+    const baseClient = createMockSupabaseClient(db, USER_A) as any;
+    const simulated007RpcClient = {
+      from: baseClient.from.bind(baseClient),
+      rpc: async (fnName: string, params: Record<string, any>) => {
+        assert.equal(fnName, 'save_project_with_brief');
+        const matchedProj = db.projects.find(
+          (p) => p.owner_id === USER_A && p.idempotency_key === params.p_idempotency_key
+        );
+        const matchedBrief = db.briefs.find(
+          (b) =>
+            (b.owner_id === USER_A && b.idempotency_key === params.p_idempotency_key) ||
+            (matchedProj && b.project_id === matchedProj.id)
+        );
+        if (matchedProj && !matchedBrief) {
+          // Matches 007: raises IDEMPOTENCY_CONFLICT regardless of whether source_request_hash matches or differs
+          return {
+            data: null,
+            error: {
+              code: '23505',
+              message: `IDEMPOTENCY_CONFLICT:${matchedProj.id}:`,
+            },
+          };
+        }
+        throw new Error('Expected briefless project idempotency hit');
+      },
+    } as any;
+
+    await assert.rejects(
+      () =>
+        projectRepository.saveProjectWithBrief(simulated007RpcClient, USER_A, {
+          projectTitle,
+          clientName: 'Acme Corp',
+          projectType,
+          rawRequest,
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: 'Orphan Brief Title',
+          },
+          idempotencyKey: idemKey,
+          allowDuplicate: false,
+        }),
+      {
+        code: 'IDEMPOTENCY_CONFLICT',
+        statusCode: 409,
+        details: { existingProjectId: orphanProjectId },
+      }
+    );
+
+    await assert.rejects(
+      () =>
+        projectRepository.saveProjectWithBrief(simulated007RpcClient, USER_A, {
+          projectTitle: 'Different Title For Orphan Key',
+          clientName: 'Acme Corp',
+          projectType,
+          rawRequest: 'Tampered request reusing key.',
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: 'Tampered Brief Title',
+          },
+          idempotencyKey: idemKey,
+          allowDuplicate: false,
+        }),
+      {
+        code: 'IDEMPOTENCY_CONFLICT',
+        statusCode: 409,
+        details: { existingProjectId: orphanProjectId },
+      }
+    );
+  });
+
+  it('creates briefless projects with manual brief_id=null items and later attaches briefs + filters brief versions cleanly', async () => {
+    // 1. Create a Round 2 project without a brief and add a task + checklist item (brief_id: null)
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        name: 'Briefless Container Project',
+        clientName: 'Manual Client',
+        projectType: 'Web App',
+      }),
+    });
+    assert.equal(projRes.status, 201);
+    const projBody = (await projRes.json()) as any;
+    const projectId = projBody.data.id as string;
+
+    const addTaskRes = await fetch(`${baseUrl}/api/projects/${projectId}/tasks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        title: 'Standalone Task Without Brief',
+        description: 'Added directly to project without briefId',
+        priority: 'high',
+      }),
+    });
+    assert.equal(addTaskRes.status, 201);
+    const addedTask = (await addTaskRes.json()) as any;
+    assert.equal(addedTask.data.brief_id, null);
+
+    const addCheckRes = await fetch(`${baseUrl}/api/projects/${projectId}/checklist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        label: 'Standalone Checklist Without Brief',
+        category: 'Discovery',
+        isRequired: true,
+      }),
+    });
+    assert.equal(addCheckRes.status, 201);
+    const addedCheck = (await addCheckRes.json()) as any;
+    assert.equal(addedCheck.data.brief_id, null);
+
+    // Zero briefs exist while 1 project, 1 task, and 1 checklist item exist
+    assert.equal(db.projects.length, 1);
+    assert.equal(db.briefs.length, 0);
+    assert.equal(db.tasks.length, 1);
+    assert.equal(db.checklist_items.length, 1);
+
+    const listRes = await fetch(`${baseUrl}/api/projects`, {
+      headers: { Authorization: 'Bearer token-user-a' },
+    });
+    const listBody = (await listRes.json()) as any;
+    assert.equal(listBody.data[0].briefCount, 0);
+    assert.equal(listBody.data[0].latestBrief, null);
+
+    // 2. Attach first brief via POST /api/projects/save using existing projectId -> creates v1 + preserves manual task/check
+    const attach1Res = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        projectId,
+        projectTitle: 'Briefless Container Project',
+        rawRequest: 'Attach the first structured brief to an existing briefless project.',
+        structuredAnalysis: SAMPLE_ANALYSIS,
+      }),
+    });
+    assert.equal(attach1Res.status, 201);
+    const attach1Body = (await attach1Res.json()) as any;
+    const brief1Id = attach1Body.data.brief.id as string;
+    assert.equal(attach1Body.data.brief.version, 1);
+
+    // Attach a second brief under the same project and retrieve brief-level versions directly
+    const attach2Res = await fetch(`${baseUrl}/api/projects/save`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token-user-a',
+      },
+      body: JSON.stringify({
+        projectId,
+        projectTitle: 'Briefless Container Project',
+        rawRequest: 'Attach a second brief for mobile extension under the same project.',
+        structuredAnalysis: {
+          ...SAMPLE_ANALYSIS,
+          title: 'Mobile Companion Extension',
+        },
+        allowDuplicate: true,
+      }),
+    });
+    assert.equal(attach2Res.status, 201);
+    const attach2Body = (await attach2Res.json()) as any;
+    const brief2Id = attach2Body.data.brief.id as string;
+    assert.notEqual(brief1Id, brief2Id);
+
+    // Brief-scoped version list and direct GET /api/briefs/:briefId/versions/:version (integer & UUID)
+    const brief2VersionsRes = await fetch(`${baseUrl}/api/briefs/${brief2Id}/versions`, {
+      headers: { Authorization: 'Bearer token-user-a' },
+    });
+    assert.equal(brief2VersionsRes.status, 200);
+    const brief2Versions = (await brief2VersionsRes.json()) as any;
+    assert.equal(brief2Versions.data.length, 1);
+    const brief2V1Id = brief2Versions.data[0].id as string;
+
+    const byIntRes = await fetch(`${baseUrl}/api/briefs/${brief2Id}/versions/1`, {
+      headers: { Authorization: 'Bearer token-user-a' },
+    });
+    assert.equal(byIntRes.status, 200);
+    const byIntBody = (await byIntRes.json()) as any;
+    assert.equal(byIntBody.data.title, 'Mobile Companion Extension');
+
+    const byUuidRes = await fetch(`${baseUrl}/api/briefs/${brief2Id}/versions/${brief2V1Id}`, {
+      headers: { Authorization: 'Bearer token-user-a' },
+    });
+    assert.equal(byUuidRes.status, 200);
+    const byUuidBody = (await byUuidRes.json()) as any;
+    assert.equal(byUuidBody.data.id, brief2V1Id);
+
+    // Project versions filtered by ?briefId= returns only that brief's snapshots
+    const filteredProjVersions = await fetch(
+      `${baseUrl}/api/projects/${projectId}/versions?briefId=${brief1Id}`,
+      { headers: { Authorization: 'Bearer token-user-a' } }
+    );
+    assert.equal(filteredProjVersions.status, 200);
+    const filteredBody = (await filteredProjVersions.json()) as any;
+    assert.equal(filteredBody.data.length, 1);
+    assert.equal(filteredBody.data[0].brief_id, brief1Id);
+  });
+
+  it('validates optional briefId ownership and project association for addRequirement, addTask, and addChecklistItem', async () => {
+    const createSavedProject = async (token: string, title: string, rawRequest: string) => {
+      const res = await fetch(`${baseUrl}/api/projects/save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectTitle: title,
+          rawRequest,
+          structuredAnalysis: {
+            ...SAMPLE_ANALYSIS,
+            title: `${title} Brief`,
+          },
+          allowDuplicate: true,
+        }),
+      });
+      assert.equal(res.status, 201);
+      const body = (await res.json()) as any;
+      return {
+        projectId: body.data.project.id as string,
+        briefId: body.data.brief.id as string,
+      };
+    };
+
+    const projA1 = await createSavedProject(
+      'token-user-a',
+      'Owner A Primary Project',
+      'Owner A primary project with initial structured brief.'
+    );
+    const projA2 = await createSavedProject(
+      'token-user-a',
+      'Owner A Secondary Project',
+      'Owner A secondary project with separate brief.'
+    );
+    const projB = await createSavedProject(
+      'token-user-b',
+      'Owner B Project',
+      'Owner B private project and private brief.'
+    );
+
+    const nonexistentBriefId = '99999999-9999-4999-8999-999999999999';
+
+    // 1. Valid briefId belonging to the correct project and owner
+    const validReqRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/requirements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        briefId: projA1.briefId,
+        title: 'Valid Scoped Requirement',
+        description: 'Linked cleanly to matching brief and project.',
+        category: 'functional',
+        priority: 'high',
+      }),
+    });
+    assert.equal(validReqRes.status, 201);
+    assert.equal(((await validReqRes.json()) as any).data.brief_id, projA1.briefId);
+
+    const validTaskRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        briefId: projA1.briefId,
+        title: 'Valid Scoped Task',
+        priority: 'medium',
+      }),
+    });
+    assert.equal(validTaskRes.status, 201);
+    assert.equal(((await validTaskRes.json()) as any).data.brief_id, projA1.briefId);
+
+    const validChkRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/checklist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        briefId: projA1.briefId,
+        label: 'Valid Scoped Checklist Item',
+        isRequired: true,
+      }),
+    });
+    assert.equal(validChkRes.status, 201);
+    assert.equal(((await validChkRes.json()) as any).data.brief_id, projA1.briefId);
+
+    // 2-4. Invalid HTTP briefId cases (nonexistent, other project, other owner) must return 404 RESOURCE_NOT_FOUND
+    const invalidBriefCases = [
+      { label: 'nonexistent', briefId: nonexistentBriefId },
+      { label: 'another project', briefId: projA2.briefId },
+      { label: 'another owner', briefId: projB.briefId },
+    ];
+
+    for (const testCase of invalidBriefCases) {
+      const reqCountBefore = db.requirements.length;
+      const taskCountBefore = db.tasks.length;
+      const chkCountBefore = db.checklist_items.length;
+
+      const badReqRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/requirements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+        body: JSON.stringify({
+          briefId: testCase.briefId,
+          title: `Rejected Req (${testCase.label})`,
+          description: 'Must fail brief ownership validation.',
+          category: 'functional',
+          priority: 'medium',
+        }),
+      });
+      assert.equal(badReqRes.status, 404);
+      const badReqBody = (await badReqRes.json()) as any;
+      assert.equal(badReqBody.error.code, 'RESOURCE_NOT_FOUND');
+
+      const badTaskRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+        body: JSON.stringify({
+          briefId: testCase.briefId,
+          title: `Rejected Task (${testCase.label})`,
+        }),
+      });
+      assert.equal(badTaskRes.status, 404);
+      const badTaskBody = (await badTaskRes.json()) as any;
+      assert.equal(badTaskBody.error.code, 'RESOURCE_NOT_FOUND');
+
+      const badChkRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/checklist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+        body: JSON.stringify({
+          briefId: testCase.briefId,
+          label: `Rejected Checklist (${testCase.label})`,
+        }),
+      });
+      assert.equal(badChkRes.status, 404);
+      const badChkBody = (await badChkRes.json()) as any;
+      assert.equal(badChkBody.error.code, 'RESOURCE_NOT_FOUND');
+
+      assert.equal(db.requirements.length, reqCountBefore);
+      assert.equal(db.tasks.length, taskCountBefore);
+      assert.equal(db.checklist_items.length, chkCountBefore);
+    }
+
+    // 5. Missing briefId preserves existing behavior (brief_id = null)
+    const missingReqRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/requirements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        title: 'Req Without Brief',
+        description: 'Direct project requirement without briefId.',
+        category: 'functional',
+        priority: 'low',
+      }),
+    });
+    assert.equal(missingReqRes.status, 201);
+    assert.equal(((await missingReqRes.json()) as any).data.brief_id, null);
+
+    // 6. Null briefId: rejected by strict UUID optional schema over HTTP; supported cleanly if passed directly to repo
+    const nullHttpTaskRes = await fetch(`${baseUrl}/api/projects/${projA1.projectId}/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-user-a' },
+      body: JSON.stringify({
+        briefId: null,
+        title: 'Task With Null BriefId Over HTTP',
+      }),
+    });
+    assert.equal(nullHttpTaskRes.status, 400);
+    assert.equal(((await nullHttpTaskRes.json()) as any).error.code, 'VALIDATION_ERROR');
+
+    // Direct repository spy proving invalid briefId NEVER reaches insert() on requirements/tasks/checklist_items
+    let childInsertAttempts = 0;
+    let briefLookupQueries = 0;
+    const baseClient = createMockSupabaseClient(db, USER_A) as any;
+    const spyClient = {
+      from(table: string) {
+        const builder = baseClient.from(table);
+        if (table === 'briefs') {
+          briefLookupQueries += 1;
+        }
+        if (table === 'requirements' || table === 'tasks' || table === 'checklist_items') {
+          const origInsert = builder.insert.bind(builder);
+          builder.insert = (...args: unknown[]) => {
+            childInsertAttempts += 1;
+            return origInsert(...args);
+          };
+        }
+        return builder;
+      },
+    } as any;
+
+    for (const badId of [nonexistentBriefId, projA2.briefId, projB.briefId]) {
+      await assert.rejects(
+        () =>
+          projectRepository.addRequirement(spyClient, USER_A, projA1.projectId, {
+            briefId: badId,
+            title: 'Blocked Repo Req',
+            description: 'Should never hit insert.',
+            category: 'functional',
+            priority: 'medium',
+          }),
+        { code: 'RESOURCE_NOT_FOUND', statusCode: 404 }
+      );
+      await assert.rejects(
+        () =>
+          projectRepository.addTask(spyClient, USER_A, projA1.projectId, {
+            briefId: badId,
+            title: 'Blocked Repo Task',
+            acceptanceCriteria: [],
+            priority: 'medium',
+          }),
+        { code: 'RESOURCE_NOT_FOUND', statusCode: 404 }
+      );
+      await assert.rejects(
+        () =>
+          projectRepository.addChecklistItem(spyClient, USER_A, projA1.projectId, {
+            briefId: badId,
+            label: 'Blocked Repo Checklist',
+            isRequired: true,
+          }),
+        { code: 'RESOURCE_NOT_FOUND', statusCode: 404 }
+      );
+    }
+    assert.equal(childInsertAttempts, 0);
+
+    // Direct repository calls with briefId: null skip brief lookup and persist brief_id: null
+    const briefLookupsBeforeNull = briefLookupQueries;
+    const nullRepoReq = await projectRepository.addRequirement(spyClient, USER_A, projA1.projectId, {
+      briefId: null as any,
+      title: 'Null Brief Repo Req',
+      description: 'Direct repo call with explicit null briefId.',
+      category: 'functional',
+      priority: 'low',
+    });
+    const nullRepoTask = await projectRepository.addTask(spyClient, USER_A, projA1.projectId, {
+      briefId: null as any,
+      title: 'Null Brief Repo Task',
+      acceptanceCriteria: [],
+      priority: 'medium',
+    });
+    const nullRepoChk = await projectRepository.addChecklistItem(spyClient, USER_A, projA1.projectId, {
+      briefId: null as any,
+      label: 'Null Brief Repo Checklist',
+      isRequired: true,
+    });
+    assert.equal(nullRepoReq.brief_id, null);
+    assert.equal(nullRepoTask.brief_id, null);
+    assert.equal(nullRepoChk.brief_id, null);
+    assert.equal(briefLookupQueries, briefLookupsBeforeNull);
   });
 });
 

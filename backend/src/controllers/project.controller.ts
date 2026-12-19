@@ -129,10 +129,10 @@ export async function addRequirement(req: Request, res: Response): Promise<void>
 }
 
 export async function updateRequirement(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
+  const { supabase, userId } = getAuthContext(req);
   const { requirementId } = req.validated?.params as { requirementId: string };
   const input = req.validated?.body as UpdateRequirementInput;
-  const requirement = await projectService.updateRequirement(supabase, requirementId, input);
+  const requirement = await projectService.updateRequirement(supabase, requirementId, input, userId);
   res.status(200).json({ success: true, data: requirement });
 }
 
@@ -145,10 +145,10 @@ export async function addTask(req: Request, res: Response): Promise<void> {
 }
 
 export async function updateTask(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
+  const { supabase, userId } = getAuthContext(req);
   const { taskId } = req.validated?.params as { taskId: string };
   const input = req.validated?.body as UpdateTaskInput;
-  const task = await projectService.updateTask(supabase, taskId, input);
+  const task = await projectService.updateTask(supabase, taskId, input, userId);
   res.status(200).json({ success: true, data: task });
 }
 
@@ -161,9 +161,9 @@ export async function addChecklistItem(req: Request, res: Response): Promise<voi
 }
 
 export async function updateChecklistItem(req: Request, res: Response): Promise<void> {
-  const { supabase } = getAuthContext(req);
+  const { supabase, userId } = getAuthContext(req);
   const { itemId } = req.validated?.params as { itemId: string };
   const input = req.validated?.body as UpdateChecklistItemInput;
-  const item = await projectService.updateChecklistItem(supabase, itemId, input);
+  const item = await projectService.updateChecklistItem(supabase, itemId, input, userId);
   res.status(200).json({ success: true, data: item });
 }

@@ -1,10 +1,10 @@
 import {
   buildBriefInputFromChatExtraction,
   createMessyChatCleanerService,
+  verifyQuoteAgainstSource,
   type ConversationSourceType,
   type IMessyChatCleanerService,
   type MessyChatExtraction,
-  type SerializedAIError,
   type VerifiedChatEvidence,
 } from '@briefready/ai';
 import { env } from '../../config/env';
@@ -14,6 +14,7 @@ import {
   type CleanedChatResult,
 } from '../../schemas/chat-cleaner.schema';
 import { AppError } from '../../utils/app-error';
+import { mapSerializedAiErrorToAppError } from './ai-error.mapper';
 
 export interface ChatCleanerAnalyzer {
   cleanConversation(input: CleanChatInput): Promise<CleanedChatResult>;
@@ -53,7 +54,7 @@ export class GeminiChatCleanerClient implements ChatCleanerAnalyzer {
     });
 
     if (!response.success) {
-      throw mapAiErrorToAppError(response.error);
+      throw mapSerializedAiErrorToAppError(response.error);
     }
 
     const mapped = mapMessyChatExtractionToContract(response.data, input);
@@ -113,26 +114,6 @@ function mapToAiSourceType(sourceType: CleanChatInput['sourceType']): Conversati
   }
 }
 
-function mapAiErrorToAppError(error: SerializedAIError): AppError {
-  const details = error.details ? { issues: error.details } : undefined;
-  switch (error.code) {
-    case 'TIMEOUT':
-      return new AppError(504, 'AI_SERVICE_TIMEOUT', error.message, details);
-    case 'RATE_LIMITED':
-      return new AppError(429, 'AI_RATE_LIMITED', error.message, details);
-    case 'SCHEMA_VALIDATION_FAILED':
-      return new AppError(502, 'INVALID_AI_RESPONSE', error.message, details);
-    case 'INVALID_INPUT':
-      return new AppError(400, 'VALIDATION_ERROR', error.message, details);
-    case 'MISSING_CONFIG':
-    case 'UNSAFE_ENVIRONMENT':
-      return new AppError(503, 'AI_CONFIGURATION_ERROR', error.message, details);
-    case 'PROVIDER_ERROR':
-    default:
-      return new AppError(error.statusCodeHint || 502, 'AI_SERVICE_ERROR', error.message, details);
-  }
-}
-
 export function mapMessyChatExtractionToContract(
   extraction: MessyChatExtraction,
   input: CleanChatInput
@@ -144,8 +125,10 @@ export function mapMessyChatExtractionToContract(
       category: 'functional',
       priority: req.priority,
       status: req.certainty === 'confirmed' ? 'explicit' : 'assumption',
-      ...optionalSpeaker(req.evidence),
-      ...optionalQuote(req.evidence),
+      ...(req.demotedFromConfirmed !== undefined
+        ? { demotedFromConfirmed: req.demotedFromConfirmed }
+        : {}),
+      ...selectVerifiedEvidence(req.evidence, true),
     }));
 
   const technicalRequirements: CleanedChatResult['projectRequirements'] =
@@ -155,14 +138,16 @@ export function mapMessyChatExtractionToContract(
       category: 'technical',
       priority: tech.certainty === 'confirmed' ? 'high' : 'medium',
       status: tech.certainty === 'confirmed' ? 'explicit' : 'assumption',
-      ...optionalSpeaker(tech.evidence),
-      ...optionalQuote(tech.evidence),
+      ...(tech.demotedFromConfirmed !== undefined
+        ? { demotedFromConfirmed: tech.demotedFromConfirmed }
+        : {}),
+      ...selectVerifiedEvidence(tech.evidence, true),
     }));
 
   const mappedConstraints: CleanedChatResult['constraints'] = extraction.constraints.map((c) => ({
     type: mapConstraintType(c.type),
     description: clampText(c.constraint, 2, 1000, 'Project constraint'),
-    ...optionalQuote(c.evidence),
+    ...selectVerifiedEvidence(c.evidence, false),
   }));
 
   const existingBudgetTexts = new Set(
@@ -177,7 +162,7 @@ export function mapMessyChatExtractionToContract(
       mappedConstraints.push({
         type: 'budget',
         description: desc,
-        ...optionalQuote(budget.evidence),
+        ...selectVerifiedEvidence(budget.evidence, false),
       });
       existingBudgetTexts.add(desc.toLowerCase());
     }
@@ -195,24 +180,28 @@ export function mapMessyChatExtractionToContract(
       title: clampText(del.title, 2, 200, 'Project deliverable'),
       description: clampText(del.description, 2, 2000, 'Extracted project deliverable'),
       basis: del.basis === 'confirmed' ? 'explicit' : 'inferred_needs_confirmation',
-      ...optionalQuote(del.evidence),
+      ...selectVerifiedEvidence(del.evidence, false),
     })),
-    deadlines: extraction.deadlines.map((dl) => ({
-      item: clampText(dl.label, 2, 300, 'Project milestone'),
-      dateOrTimeframe: clampText(dl.dateOrTimeframe, 1, 200, 'Mentioned timeframe'),
-      isHardDeadline: dl.status === 'active',
-      ...optionalSpeaker(dl.evidence),
-      ...optionalQuote(dl.evidence),
-    })),
+    deadlines: extraction.deadlines.map((dl) => {
+      const supersedesNote = dl.supersedesNote?.trim().slice(0, 500);
+      return {
+        item: clampText(dl.label, 2, 300, 'Project milestone'),
+        dateOrTimeframe: clampText(dl.dateOrTimeframe, 1, 200, 'Mentioned timeframe'),
+        isHardDeadline: dl.status === 'active',
+        status: dl.status,
+        ...(supersedesNote ? { supersedesNote } : {}),
+        ...selectVerifiedEvidence(dl.evidence, true, true),
+      };
+    }),
     clientExpectations: extraction.clientExpectations.map((exp) => ({
       expectation: clampText(exp.expectation, 2, 1000, 'Client expectation'),
       category: mapExpectationCategory(exp.category),
       isExplicit: exp.certainty === 'explicit',
-      ...optionalQuote(exp.evidence),
+      ...selectVerifiedEvidence(exp.evidence, false),
     })),
     constraints: mappedConstraints,
     irrelevantMessages: extraction.irrelevantMessages.map((msg) => {
-      const speaker = msg.speaker?.trim().slice(0, 120);
+      const speaker = extractVerifiedIrrelevantSpeaker(input.rawConversation, msg);
       return {
         message: clampText(msg.snippet, 1, 1000, 'Irrelevant message'),
         reason: clampText(msg.reason, 2, 300, 'Off-topic message'),
@@ -233,13 +222,13 @@ export function mapMessyChatExtractionToContract(
     contradictions: extraction.contradictoryRequirements.map((c) => ({
       summary: clampText(c.summary, 2, 500, 'Conflicting requirement statements'),
       statementA: clampText(
-        c.statementA.quote || c.statementA.interpretation,
+        selectContradictionStatementText(c.statementA),
         2,
         500,
         'Initial requirement statement'
       ),
       statementB: clampText(
-        c.statementB.quote || c.statementB.interpretation,
+        selectContradictionStatementText(c.statementB),
         2,
         500,
         'Conflicting requirement statement'
@@ -257,6 +246,8 @@ export function mapMessyChatExtractionToContract(
       25000,
       'Cleaned conversation summary pending client clarification.'
     ),
+    verifiedQuoteRate: extraction.meta.verifiedQuoteRate,
+    unverifiedClaimWarnings: extraction.unverifiedClaimWarnings,
     modelMetadata: {
       provider: 'google-gemini',
       model: extraction.meta.modelUsed,
@@ -302,17 +293,144 @@ function mapExpectationCategory(
   }
 }
 
+function hasUsableQuote(entry: VerifiedChatEvidence): boolean {
+  return entry.quoteVerified === true && entry.quote.trim().length > 0;
+}
+
+function hasUsableSpeaker(entry: VerifiedChatEvidence): boolean {
+  return (
+    entry.quoteVerified === true &&
+    typeof entry.speaker === 'string' &&
+    entry.speaker.trim().length > 0
+  );
+}
+
+function pickVerifiedEvidenceEntry(
+  evidence: VerifiedChatEvidence[],
+  includeSpeaker: boolean
+): VerifiedChatEvidence | undefined {
+  const verified = evidence.filter((entry) => entry.quoteVerified === true);
+  if (verified.length === 0) {
+    return undefined;
+  }
+
+  if (includeSpeaker) {
+    return (
+      verified.find((entry) => hasUsableQuote(entry) && hasUsableSpeaker(entry)) ??
+      verified.find(hasUsableQuote) ??
+      verified.find(hasUsableSpeaker)
+    );
+  }
+
+  return verified.find(hasUsableQuote);
+}
+
+export function selectVerifiedEvidence(
+  evidence: VerifiedChatEvidence[],
+  includeSpeaker: boolean,
+  includeSupportingMeta = false
+): { speaker?: string; sourceQuote?: string; messageRef?: string; contextNote?: string } {
+  const selected = pickVerifiedEvidenceEntry(evidence, includeSpeaker);
+  if (!selected) {
+    return {};
+  }
+
+  const scoped = [selected];
+  const messageRef = includeSupportingMeta ? selected.messageRef?.trim().slice(0, 120) : undefined;
+  const contextNote = includeSupportingMeta ? selected.contextNote?.trim().slice(0, 500) : undefined;
+
+  return {
+    ...(includeSpeaker ? optionalSpeaker(scoped) : {}),
+    ...optionalQuote(scoped),
+    ...(messageRef ? { messageRef } : {}),
+    ...(contextNote ? { contextNote } : {}),
+  };
+}
+
+/**
+ * Verifies an irrelevant message's snippet and confirms its attributed speaker is tied
+ * directly to the header/sender prefix of that exact verified message (not merely elsewhere in the transcript).
+ */
+export function extractVerifiedIrrelevantSpeaker(
+  rawConversation: string,
+  msg: MessyChatExtraction['irrelevantMessages'][number]
+): string | undefined {
+  const candidateSpeaker = msg.speaker?.trim().slice(0, 120);
+  if (!candidateSpeaker || !rawConversation) {
+    return undefined;
+  }
+
+  const snippetMatch = verifyQuoteAgainstSource(rawConversation, msg.snippet);
+  if (
+    !snippetMatch.quoteVerified ||
+    snippetMatch.startIndex === null ||
+    snippetMatch.endIndex === null
+  ) {
+    return undefined;
+  }
+
+  const lineStart = rawConversation.lastIndexOf('\n', Math.max(0, snippetMatch.startIndex - 1)) + 1;
+  const sameLinePrefix = rawConversation.slice(lineStart, snippetMatch.startIndex);
+
+  if (sameLinePrefix.trim().length > 0) {
+    // Strip only trailing attribution delimiter (preserve timestamps like 09:23 in the prefix)
+    const attributionRegion = sameLinePrefix.replace(/[:\-–—]\s*$/, '');
+    return verifyQuoteAgainstSource(attributionRegion, candidateSpeaker).quoteVerified
+      ? candidateSpeaker
+      : undefined;
+  }
+
+  // If the matched snippet itself includes the leading speaker prefix on that line (e.g. "Priya: Good morning"),
+  // inspect only the prefix up to its delimiter.
+  const matchedSegment = rawConversation.slice(snippetMatch.startIndex, snippetMatch.endIndex);
+  const inlineLineEnd = matchedSegment.indexOf('\n');
+  const firstMatchedLine = inlineLineEnd === -1 ? matchedSegment : matchedSegment.slice(0, inlineLineEnd);
+  const inlineColon = firstMatchedLine.indexOf(':');
+  if (inlineColon !== -1) {
+    const inlinePrefix = firstMatchedLine.slice(0, inlineColon);
+    if (verifyQuoteAgainstSource(inlinePrefix, candidateSpeaker).quoteVerified) {
+      return candidateSpeaker;
+    }
+  }
+
+  // Allow a header-only immediately preceding line (e.g. "[12/10] Priya:\nGood morning" or "From: Marcus\n...")
+  if (lineStart > 1) {
+    const prevLineEnd = lineStart - 1;
+    const prevLineStart = rawConversation.lastIndexOf('\n', Math.max(0, prevLineEnd - 1)) + 1;
+    const prevLine = rawConversation.slice(prevLineStart, prevLineEnd).trim();
+    const isHeaderOnlyLine =
+      prevLine.endsWith(':') || /^(from|sender|author)\s*:/i.test(prevLine);
+    if (isHeaderOnlyLine && verifyQuoteAgainstSource(prevLine, candidateSpeaker).quoteVerified) {
+      return candidateSpeaker;
+    }
+  }
+
+  return undefined;
+}
+
 function optionalQuote(evidence: VerifiedChatEvidence[]): { sourceQuote?: string } {
-  const quote = evidence.find((e) => e.quote.trim().length > 0)?.quote.trim().slice(0, 500);
+  const quote = evidence
+    .find(hasUsableQuote)
+    ?.quote.trim()
+    .slice(0, 500);
   return quote ? { sourceQuote: quote } : {};
 }
 
-function optionalSpeaker(evidence: VerifiedChatEvidence[]): { speaker?: string } {
+export function optionalSpeaker(evidence: VerifiedChatEvidence[]): { speaker?: string } {
   const speaker = evidence
-    .find((e) => typeof e.speaker === 'string' && e.speaker.trim().length > 0)
+    .find(hasUsableSpeaker)
     ?.speaker?.trim()
     .slice(0, 120);
   return speaker ? { speaker } : {};
+}
+
+function selectContradictionStatementText(
+  statement: MessyChatExtraction['contradictoryRequirements'][number]['statementA']
+): string {
+  if (statement.quoteVerified === true && statement.quote.trim().length > 0) {
+    return statement.quote;
+  }
+  return statement.interpretation;
 }
 
 function clampText(value: string, minLen: number, maxLen: number, fallback: string): string {
