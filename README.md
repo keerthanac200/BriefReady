@@ -25,13 +25,15 @@ Freelancers regularly receive unstructured project inquiries across scattered ch
 - Capture and edit spoken client notes into analyzable text.
 - Separate what is **confirmed** from what is **unclear**, **vague**, **contradictory**, or **missing**.
 - Send prioritized clarification questions back to clients before quoting or coding.
-- Track deliverables, checklist progress, saved projects, and brief revisions over time.
+- Manage deliverables and checklist progress directly within the analysis workspace.
+
+> **Status of Project Persistence:** Project persistence, saved project history, and revision tracking remain pending final database migration and integration verification.
 
 ---
 
-## ✅ Completed Round 3 Features
+## 🚀 Round 3 Features & Implementation Status
 
-All 11 Round 3 feature groups below are completed and implemented in the current application:
+The core analysis, intake, export, and authentication features below are implemented and working, while database-backed project saving, history, and version-comparison workflows remain pending database migration and end-to-end verification:
 
 - [x] **1. Gemini AI-Powered Requirement Analysis (Completed)**
   - Analyzes raw client requests (plus optional additional context) using **Google Gemini AI** via `/api/briefs/analyze`.
@@ -53,10 +55,10 @@ All 11 Round 3 feature groups below are completed and implemented in the current
   - Includes automatic **browser Speech Recognition (`Web Speech API`) fallback** when live microphone transcription falls back to browser speech capture.
   - Allows reviewing and editing the transcript inline before submitting for AI analysis, forwarding `voiceMetadata` (`wasTranscriptEdited`, `language`, `durationSeconds`).
 
-- [x] **5. Deliverables & Task Checklist Management (Completed)**
+- [x] **5. Deliverables & Task Checklist Management (Completed — Workspace Interactive; DB Sync Pending Migration)**
   - Generates an interactive deliverables and task checklist with phase context, descriptions, and priority badges.
-  - Supports checking/unchecking items, adding new deliverables, removing items, and tracking completion percentage.
-  - Persists task (`PATCH /api/projects/tasks/:taskId`) and checklist item (`PATCH /api/projects/checklist/:itemId`) completion states for saved projects with per-item in-flight locking and **Retry Sync** recovery on partial failure.
+  - Supports checking/unchecking items, adding new deliverables, removing items, and tracking completion percentage in the workspace.
+  - Frontend integration for persisting task (`PATCH /api/projects/tasks/:taskId`) and checklist item (`PATCH /api/projects/checklist/:itemId`) completion states with per-item locking and **Retry Sync** recovery is implemented, while end-to-end saved-project persistence depends on the pending database migrations.
 
 - [x] **6. Clarification Questions & Technology Recommendations (Completed)**
   - Generates prioritized **Clarification Questions** (`High`, `Medium`, `Low`) that freelancers can mark as resolved as client answers come in.
@@ -67,25 +69,29 @@ All 11 Round 3 feature groups below are completed and implemented in the current
   - Provides one-click **Copy** buttons for individual sections and the complete brief.
   - Exports formatted, shareable **PDF project briefs** client-side using **jsPDF** (`Copy Brief PDF`).
 
-- [x] **8. Project Saving, Reopening, Editing & History (Completed)**
-  - Authenticated users can save analyzed briefs as projects (`Save Project` dialog with project name, client name, project type, and status).
-  - Browse saved projects in **Project History** with search, status filtering, project type filtering, sorting, pagination, archiving, and deletion.
-  - Reopen saved projects into the Analysis Workspace with preserved requirements, evidence, deliverables, checklist states, and brief details, and edit saved project metadata or brief content.
+- [ ] **8. Project Saving, Reopening, Editing & History (Pending Database Migration & End-to-End Verification)**
+  - **Implemented Code:** Frontend UI and API client/store logic for saving analyzed briefs (`Save Project` dialog), browsing **Project History** (search, status/type filters, sorting, pagination, archiving, deletion), and reopening/editing saved projects are implemented.
+  - **Pending Verification & Blocker:** End-to-end project saving and analysis history could not be completed and verified because the backend RPC function `public.save_project_with_brief` was unavailable due to a database migration/signature mismatch (the backend reported that the required RPC signature was unavailable).
+  - **Required Next Step:** The pending database migrations must be applied in the correct order before completing the backend phase and verifying project saving and history functionality:
+    1. Migration 006
+    2. Migration 007
 
-- [x] **9. Brief Version History & Version Comparison (Completed)**
-  - View revision snapshots across a project's briefs in the **Version History** modal and restore snapshots for read-only inspection.
-  - Protects historical snapshots from accidental overwrites with a read-only banner and **Return to Latest Version** action.
-  - Compare any two versions of a brief side by side (**Version Comparison**) to inspect added, removed, and modified requirements, deliverables, deadlines, constraints, and conflicts.
+- [ ] **9. Brief Version History & Version Comparison (Pending Database Migration & End-to-End Verification)**
+  - **Implemented Code:** Frontend **Version History** modal, snapshot restoration with read-only historical viewing protection (**Return to Latest Version**), and side-by-side **Version Comparison** UI (`VersionComparisonPanel`)—along with corresponding backend API routes and comparison logic—are implemented in code.
+  - **Pending Verification:** Because full saved-project and brief persistence depends on resolving the database RPC/migration mismatch (Migrations `006` and `007`), the complete version history and comparison workflow is **not** production-ready and could not be verified end-to-end against live database state.
 
-- [x] **10. Idempotency & Version-Conflict Handling (Completed)**
-  - Handles optimistic locking (`expectedVersion`) on brief updates (`409 VERSION_CONFLICT`) with an explicit **Reload Latest** recovery flow.
-  - Distinguishes duplicate saves (`409 DUPLICATE_RESOURCE`) with a **Save Anyway** (`allowDuplicate`) option.
-  - Handles `409 IDEMPOTENCY_CONFLICT` distinctly with user-friendly refresh guidance instead of misclassifying it as a version conflict.
+- [x] **10. Idempotency & Version-Conflict Handling (Frontend Handling Completed; DB Persistence Pending Migration)**
+  - Implements frontend HTTP `409` error classification and recovery flows distinguishing optimistic-locking version conflicts (`VERSION_CONFLICT` with **Reload Latest**), duplicate saves (`DUPLICATE_RESOURCE` with **Save Anyway** / `allowDuplicate`), and `IDEMPOTENCY_CONFLICT` refresh guidance.
+  - Live end-to-end conflict persistence behavior remains subject to applying pending database Migrations `006` and `007`.
 
 - [x] **11. User Authentication & Password Recovery (Completed)**
   - Full email/password **Sign Up**, **Sign In**, and **Sign Out** powered by **Supabase Auth**.
   - Password visibility toggle and **Forgot Password** email recovery flow with a dedicated `/reset-password` update screen.
   - Clears user-specific project history and session state cleanly upon sign-out.
+
+### Development Note
+
+The team completed the remaining Round 3 features (AI requirement analysis, structured extraction and evidence highlighting, Messy Chat Cleaner, Voice Input with editable transcription and Speech Recognition fallback, interactive deliverables checklists, clarification questions, tech stack recommendations, editable brief with PDF export, frontend conflict handling, and Supabase authentication/password recovery) within the Round 3 development period. Project saving, analysis history, and end-to-end version history persistence could not be finalized and verified due to the unavailable `public.save_project_with_brief` database RPC signature/migration issue (pending Migrations `006` and `007`) and the limited remaining development time during the examination period.
 
 ---
 
@@ -126,7 +132,7 @@ BriefReady uses a decoupled client-server architecture:
 1. **Capture Client Input** – Paste a raw brief (`Request`), paste a noisy WhatsApp/Slack/Email thread (`Chat Cleaner`), or record/dictate client notes (`Voice Input`).
 2. **Analyze with Gemini AI** – Run structured AI requirement analysis (up to `15,000` combined characters) to extract confirmed scope, ambiguities, missing details, and contradictions.
 3. **Review Evidence & Clarify** – Inspect highlighted quotes in the original request, mark clarification questions resolved, and evaluate recommended tools/tech stacks.
-4. **Save & Track Execution** – Save the project to **Project History**, manage deliverables and checklist items, update brief revisions with version-conflict and idempotency safety, and compare versions over time.
+4. **Manage Deliverables & Checklist (Interactive; Persistence Pending)** – Review and check off deliverables directly in the analysis workspace. Project saving to **Project History**, reopening/editing saved projects, and brief version history & comparison remain **pending** application of database Migrations `006` and `007` and end-to-end verification.
 5. **Share & Export** – Edit the final project brief, copy individual sections or the full document, or download a client-ready PDF.
 
 ---
