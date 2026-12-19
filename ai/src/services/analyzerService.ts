@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ZodError } from "zod";
 import {
+  buildAnalysisResponseJsonSchema,
   GeminiClient,
   type IGeminiClient,
 } from "../client/geminiClient";
@@ -8,16 +8,12 @@ import {
   assertServerEnvironment,
   resolveGeminiConfig,
 } from "../config/geminiConfig";
-import {
-  buildAnalyzePrompt,
-  buildSchemaRepairPrompt,
-} from "../prompts/analyzePrompt";
+import { buildAnalyzePrompt } from "../prompts/analyzePrompt";
 import { buildSystemPrompt } from "../prompts/systemPrompt";
 import {
   BriefAnalysisSchema,
   ModelBriefAnalysisSchema,
   type BriefAnalysis,
-  type ModelBriefAnalysis,
 } from "../schemas/analysisSchema";
 import { AnalyzeBriefInputSchema } from "../schemas/inputSchema";
 import type {
@@ -25,17 +21,18 @@ import type {
   AnalyzeBriefInput,
   AnalyzeBriefResponse,
   IBriefAnalysisService,
-  TokenUsage,
 } from "../types/contracts";
+import { AIInputValidationError } from "../utils/errors";
 import {
-  AIInputValidationError,
-  AIModuleError,
-  AIProviderError,
-  AIStructuredOutputError,
-  sanitizeErrorMessage,
-} from "../utils/errors";
+  countWords,
+  formatZodIssues,
+  requestValidatedModelOutput,
+  toSerializedAIError,
+} from "../utils/serviceHelpers";
 import { calculateClarityScore } from "./clarityScorer";
 import { verifyAnalysisEvidence } from "./evidenceVerifier";
+
+const BRIEF_ANALYSIS_JSON_SCHEMA = buildAnalysisResponseJsonSchema();
 
 /**
  * Reusable server-side service that converts unstructured client requests into
@@ -68,8 +65,13 @@ export class BriefAnalysisService implements IBriefAnalysisService {
       const systemPrompt = buildSystemPrompt();
       const userPrompt = buildAnalyzePrompt(validatedInput);
 
-      const { modelOutput, tokenUsage } =
-        await this.requestAndValidateModelOutput(systemPrompt, userPrompt);
+      const { modelOutput, tokenUsage } = await requestValidatedModelOutput({
+        client: this.client,
+        systemPrompt,
+        userPrompt,
+        schema: ModelBriefAnalysisSchema,
+        responseJsonSchema: BRIEF_ANALYSIS_JSON_SCHEMA,
+      });
 
       const verified = verifyAnalysisEvidence(
         validatedInput.rawRequest,
@@ -110,52 +112,12 @@ export class BriefAnalysisService implements IBriefAnalysisService {
     } catch (error) {
       return {
         success: false,
-        error: toSerializedAIError(error),
-      };
-    }
-  }
-
-  private async requestAndValidateModelOutput(
-    systemPrompt: string,
-    userPrompt: string
-  ): Promise<{ modelOutput: ModelBriefAnalysis; tokenUsage?: TokenUsage }> {
-    const firstResult = await this.client.generateStructuredAnalysis({
-      systemPrompt,
-      userPrompt,
-    });
-    const firstParse = ModelBriefAnalysisSchema.safeParse(firstResult.payload);
-    if (firstParse.success) {
-      return {
-        modelOutput: firstParse.data,
-        tokenUsage: firstResult.tokenUsage,
-      };
-    }
-
-    // One bounded schema-repair retry feeding exact Zod validation issues back to Gemini
-    const issueSummary = formatZodIssues(firstParse.error)
-      .map((d) => `${d.path}: ${d.message}`)
-      .join("\n");
-
-    const repairPrompt = buildSchemaRepairPrompt(userPrompt, issueSummary);
-    const secondResult = await this.client.generateStructuredAnalysis({
-      systemPrompt,
-      userPrompt: repairPrompt,
-    });
-    const secondParse = ModelBriefAnalysisSchema.safeParse(secondResult.payload);
-    if (secondParse.success) {
-      return {
-        modelOutput: secondParse.data,
-        tokenUsage: combineTokenUsage(
-          firstResult.tokenUsage,
-          secondResult.tokenUsage
+        error: toSerializedAIError(
+          error,
+          "Unexpected error during brief analysis."
         ),
       };
     }
-
-    throw new AIStructuredOutputError(
-      "Model output failed Zod schema validation after retry.",
-      formatZodIssues(secondParse.error)
-    );
   }
 }
 
@@ -183,54 +145,10 @@ export async function analyzeBriefRequest(
   } catch (error) {
     return {
       success: false,
-      error: toSerializedAIError(error),
+      error: toSerializedAIError(
+        error,
+        "Unexpected error during brief analysis."
+      ),
     };
   }
-}
-
-function combineTokenUsage(
-  first?: TokenUsage,
-  second?: TokenUsage
-): TokenUsage | undefined {
-  if (!first && !second) return undefined;
-  const promptTokens = (first?.promptTokens ?? 0) + (second?.promptTokens ?? 0);
-  const outputTokens = (first?.outputTokens ?? 0) + (second?.outputTokens ?? 0);
-  const thoughtsTokens =
-    first?.thoughtsTokens !== undefined || second?.thoughtsTokens !== undefined
-      ? (first?.thoughtsTokens ?? 0) + (second?.thoughtsTokens ?? 0)
-      : undefined;
-  const totalTokens = (first?.totalTokens ?? 0) + (second?.totalTokens ?? 0);
-
-  return {
-    promptTokens,
-    outputTokens,
-    ...(thoughtsTokens !== undefined ? { thoughtsTokens } : {}),
-    totalTokens,
-  };
-}
-
-function formatZodIssues(
-  error: ZodError
-): Array<{ path: string; message: string }> {
-  return error.issues.map((issue) => ({
-    path: issue.path.length > 0 ? issue.path.join(".") : "root",
-    message: issue.message,
-  }));
-}
-
-function toSerializedAIError(error: unknown) {
-  if (error instanceof AIModuleError) {
-    return error.toSerialized();
-  }
-  const msg =
-    error instanceof Error
-      ? sanitizeErrorMessage(error.message)
-      : "Unexpected error during brief analysis.";
-  return new AIProviderError(msg, false, 502).toSerialized();
-}
-
-function countWords(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-  return trimmed.split(/\s+/).length;
 }

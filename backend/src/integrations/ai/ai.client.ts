@@ -27,7 +27,7 @@ function validateAiOutput(payload: unknown): AiAnalysisResult {
 }
 
 /**
- * HTTP adapter for calling Honnushree's standalone AI service.
+ * HTTP adapter for calling an external standalone AI service.
  */
 export class HttpAiClient implements AiAnalyzer {
   private readonly endpointUrl: string;
@@ -99,7 +99,7 @@ export class HttpAiClient implements AiAnalyzer {
 }
 
 /**
- * Adapter for calling Honnushree's AI module directly if imported as a TypeScript/JS function.
+ * Adapter for calling an AI module directly in-process.
  */
 export class InProcessAiAdapter implements AiAnalyzer {
   constructor(private readonly handler: (input: AiAnalysisInput) => Promise<unknown>) {}

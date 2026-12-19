@@ -4,6 +4,8 @@ import {
   Eraser,
   Loader2,
   MessageSquareText,
+  MessagesSquare,
+  Mic,
   Sparkles,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -19,6 +21,15 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { IntakePreviewPanel } from '@/components/intake/IntakePreviewPanel';
 import { SampleRequestCards } from '@/components/intake/SampleRequestCards';
+import { cn } from '@/lib/utils';
+import {
+  buildAnalyzeLimitMessage,
+  getCombinedAnalyzeLength,
+  getMaxRawRequestLengthForContext,
+  MAX_ADDITIONAL_CONTEXT_LENGTH,
+  MAX_ANALYZE_REQUEST_LENGTH,
+  MIN_ANALYZE_REQUEST_LENGTH,
+} from '@/services/analysisService';
 import { useBriefStore } from '@/store/useBriefStore';
 
 export function ProjectRequestInput() {
@@ -28,6 +39,7 @@ export function ProjectRequestInput() {
     status,
     errorMessage,
     analysis,
+    pendingAnalyzeOptions,
     setRawRequest,
     selectSampleRequest,
     clearRequest,
@@ -38,7 +50,15 @@ export function ProjectRequestInput() {
   const isAnalyzing = status === 'analyzing';
   const charCount = rawRequest.length;
   const trimmedLength = rawRequest.trim().length;
+  const trimmedContext = pendingAnalyzeOptions.additionalContext?.trim();
+  const combinedLength = getCombinedAnalyzeLength(rawRequest, trimmedContext);
+  const maxRequestLength = getMaxRawRequestLengthForContext(trimmedContext);
   const wordCount = trimmedLength > 0 ? rawRequest.trim().split(/\s+/).length : 0;
+  const isOverLimit =
+    (Boolean(trimmedContext) &&
+      (trimmedContext?.length ?? 0) > MAX_ADDITIONAL_CONTEXT_LENGTH) ||
+    combinedLength > MAX_ANALYZE_REQUEST_LENGTH;
+  const isLivePreview = import.meta.env.VITE_USE_MOCK_ANALYSIS !== 'true';
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -127,13 +147,25 @@ export function ProjectRequestInput() {
                     disabled={isAnalyzing}
                     rows={9}
                     placeholder="Paste your client's message here...&#10;&#10;Example: &ldquo;We need a B2B customer portal where clients can track milestones, download invoices, and message their account manager. Target launch is 6 weeks on a $12k budget, though we're unsure about Stripe billing vs. PDF uploads.&rdquo;"
-                    aria-invalid={status === 'error'}
-                    className="min-h-[230px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white"
+                    aria-invalid={status === 'error' || isOverLimit}
+                    className={cn(
+                      'min-h-[230px] resize-y border-slate-200 bg-slate-50/40 text-sm leading-relaxed focus-visible:bg-white',
+                      isOverLimit && 'border-rose-300 focus-visible:border-rose-500'
+                    )}
                   />
 
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-3 text-slate-500 tabular-nums">
-                      <span className="font-medium text-slate-700">{charCount} characters</span>
+                      <span
+                        className={cn(
+                          'font-medium',
+                          isOverLimit ? 'text-rose-700' : 'text-slate-700'
+                        )}
+                      >
+                        {trimmedContext
+                          ? `${combinedLength.toLocaleString()} / ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters (incl. context; max ${maxRequestLength.toLocaleString()} request)`
+                          : `${charCount.toLocaleString()} / ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters`}
+                      </span>
                       <span aria-hidden="true" className="text-slate-300">
                         •
                       </span>
@@ -142,38 +174,95 @@ export function ProjectRequestInput() {
                       </span>
                     </div>
 
-                    <span className="text-slate-400">
-                      {trimmedLength < 20
-                        ? `Add at least ${20 - trimmedLength} more ${20 - trimmedLength === 1 ? 'character' : 'characters'} to analyze`
-                        : 'Ready to analyze'}
+                    <span
+                      className={cn(
+                        isOverLimit ? 'font-medium text-rose-700' : 'text-slate-400'
+                      )}
+                    >
+                      {isOverLimit
+                        ? combinedLength > MAX_ANALYZE_REQUEST_LENGTH
+                          ? `Exceeds limit by ${(combinedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters`
+                          : `Additional context exceeds ${MAX_ADDITIONAL_CONTEXT_LENGTH.toLocaleString()}-character limit`
+                        : trimmedLength < MIN_ANALYZE_REQUEST_LENGTH
+                          ? `Add at least ${MIN_ANALYZE_REQUEST_LENGTH - trimmedLength} more ${MIN_ANALYZE_REQUEST_LENGTH - trimmedLength === 1 ? 'character' : 'characters'} to analyze`
+                          : 'Ready to analyze'}
                     </span>
+                  </div>
+
+                  {/* Quick Switchers to Round 3 Input Tools */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
+                    <span>Prefer to clean a long chat or dictate notes?</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => setActiveWorkspace('cleaner')}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        <MessagesSquare className="h-3.5 w-3.5 text-teal-600" />
+                        Messy Chat Cleaner
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => setActiveWorkspace('voice')}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        <Mic className="h-3.5 w-3.5 text-teal-600" />
+                        Voice Input
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
-                {/* Error State */}
-                {status === 'error' && errorMessage && (
+                {/* Error / Limit State */}
+                {isOverLimit ? (
                   <div
                     role="alert"
                     className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
                   >
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                     <div className="flex-1">
-                      <p className="font-medium">Unable to analyze request</p>
-                      <p className="mt-0.5 text-xs text-rose-700">{errorMessage}</p>
+                      <p className="font-medium">Input exceeds maximum length</p>
+                      <p className="mt-0.5 text-xs text-rose-700">
+                        {trimmedContext
+                          ? buildAnalyzeLimitMessage(rawRequest, trimmedContext)
+                          : `Requirement analysis accepts up to ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()} characters. Please trim ${(trimmedLength - MAX_ANALYZE_REQUEST_LENGTH).toLocaleString()} characters or run the Messy Chat Cleaner first.`}
+                      </p>
                     </div>
                   </div>
+                ) : (
+                  status === 'error' &&
+                  errorMessage && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      <div className="flex-1">
+                        <p className="font-medium">Unable to analyze request</p>
+                        <p className="mt-0.5 text-xs text-rose-700">{errorMessage}</p>
+                      </div>
+                    </div>
+                  )
                 )}
               </CardContent>
 
               <CardFooter className="flex flex-col-reverse items-stretch justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-4 sm:flex-row sm:items-center">
                 <p className="text-xs text-slate-500">
-                  Structured mock preview active until backend AI endpoint is connected.
+                  {isLivePreview
+                    ? 'Connected to /api/briefs/analyze · Max 15,000 characters.'
+                    : 'Structured mock preview active (VITE_USE_MOCK_ANALYSIS=true).'}
                 </p>
                 <Button
                   type="submit"
                   variant="teal"
                   size="lg"
-                  disabled={isAnalyzing}
+                  disabled={isAnalyzing || isOverLimit}
                   className="w-full sm:w-auto"
                 >
                   {isAnalyzing ? (

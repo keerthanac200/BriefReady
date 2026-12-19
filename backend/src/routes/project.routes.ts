@@ -3,24 +3,36 @@ import {
   addChecklistItem,
   addRequirement,
   addTask,
+  compareProjectVersions,
   createProject,
+  deleteProject,
   getProjectById,
+  getProjectVersion,
   listProjects,
+  listProjectVersions,
+  saveProject,
   updateChecklistItem,
   updateProject,
   updateRequirement,
   updateTask,
 } from '../controllers/project.controller';
 import { requireAuth } from '../middlewares/auth.middleware';
+import { aiEndpointRateLimiter } from '../middlewares/rate-limit.middleware';
 import { validateRequest } from '../middlewares/validate.middleware';
 import {
   checklistItemIdParamSchema,
+  compareProjectVersionsBodySchema,
   createChecklistItemBodySchema,
   createProjectBodySchema,
   createRequirementBodySchema,
   createTaskBodySchema,
+  getProjectVersionQuerySchema,
+  listProjectsQuerySchema,
+  listProjectVersionsQuerySchema,
   projectIdParamSchema,
+  projectVersionParamSchema,
   requirementIdParamSchema,
+  saveProjectBodySchema,
   taskIdParamSchema,
   updateChecklistItemBodySchema,
   updateProjectBodySchema,
@@ -32,8 +44,9 @@ export const projectRouter = Router();
 
 projectRouter.use(requireAuth);
 
-projectRouter.get('/', listProjects);
+projectRouter.get('/', validateRequest({ query: listProjectsQuerySchema }), listProjects);
 projectRouter.post('/', validateRequest({ body: createProjectBodySchema }), createProject);
+projectRouter.post('/save', validateRequest({ body: saveProjectBodySchema }), saveProject);
 
 projectRouter.patch(
   '/requirements/:requirementId',
@@ -51,11 +64,36 @@ projectRouter.patch(
   updateChecklistItem
 );
 
-projectRouter.get('/:projectId', validateRequest({ params: projectIdParamSchema }), getProjectById);
+projectRouter.get(
+  '/:projectId',
+  validateRequest({ params: projectIdParamSchema }),
+  getProjectById
+);
 projectRouter.patch(
   '/:projectId',
   validateRequest({ params: projectIdParamSchema, body: updateProjectBodySchema }),
   updateProject
+);
+projectRouter.delete(
+  '/:projectId',
+  validateRequest({ params: projectIdParamSchema }),
+  deleteProject
+);
+projectRouter.get(
+  '/:projectId/versions',
+  validateRequest({ params: projectIdParamSchema, query: listProjectVersionsQuerySchema }),
+  listProjectVersions
+);
+projectRouter.post(
+  '/:projectId/versions/compare',
+  aiEndpointRateLimiter,
+  validateRequest({ params: projectIdParamSchema, body: compareProjectVersionsBodySchema }),
+  compareProjectVersions
+);
+projectRouter.get(
+  '/:projectId/versions/:version',
+  validateRequest({ params: projectVersionParamSchema, query: getProjectVersionQuerySchema }),
+  getProjectVersion
 );
 projectRouter.post(
   '/:projectId/requirements',

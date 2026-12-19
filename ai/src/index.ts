@@ -12,7 +12,23 @@ export {
 } from "./services/analyzerService";
 
 export {
+  buildBriefInputFromChatExtraction,
+  cleanMessyConversation,
+  createMessyChatCleanerService,
+  MessyChatCleanerService,
+  normalizeConversationInput,
+} from "./services/messyChatService";
+
+export {
+  BriefVersionComparisonService,
+  compareBriefVersions,
+  createBriefVersionComparisonService,
+  snapshotFromBriefAnalysis,
+} from "./services/versionComparisonService";
+
+export {
   buildAnalysisResponseJsonSchema,
+  buildGeminiResponseJsonSchema,
   GeminiClient,
   type GenAIModelsAdapter,
   type GeminiCompletionParams,
@@ -38,14 +54,41 @@ export {
   type QuoteMatchResult,
 } from "./services/evidenceVerifier";
 
+export {
+  verifyChatExtractionEvidence,
+  type ChatEvidenceVerificationResult,
+} from "./services/chatEvidenceVerifier";
+
 export { calculateClarityScore } from "./services/clarityScorer";
 
 export {
   AnalyzeBriefInputSchema,
+  BriefInputSourceSchema,
   ClarificationAnswerSchema,
   ProjectContextSchema,
+  VoiceMetadataSchema,
   type ValidatedAnalyzeBriefInput,
 } from "./schemas/inputSchema";
+
+export {
+  ConversationMessageSchema,
+  ConversationSourceTypeSchema,
+  MessyChatExtractionSchema,
+  MessyChatInputSchema,
+  ModelMessyChatExtractionSchema,
+  VerifiedChatEvidenceSchema,
+  type ModelMessyChatExtraction,
+  type ValidatedMessyChatInput,
+} from "./schemas/messyChatSchema";
+
+export {
+  BriefComparisonSchema,
+  BriefVersionSnapshotSchema,
+  CompareBriefVersionsInputSchema,
+  ModelBriefComparisonSchema,
+  type ModelBriefComparison,
+  type ValidatedCompareBriefVersionsInput,
+} from "./schemas/versionComparisonSchema";
 
 export {
   BriefAnalysisSchema,
@@ -77,9 +120,24 @@ export type {
   AIErrorCode,
   AnalyzeBriefInput,
   AnalyzeBriefResponse,
+  BriefComparison,
+  BriefInputSource,
+  BriefVersionSnapshot,
+  ChatUnverifiedClaimWarning,
   ClarificationAnswerInput,
+  CompareBriefVersionsInput,
+  CompareBriefVersionsResponse,
+  ConversationMessageInput,
+  ConversationSourceType,
   IBriefAnalysisService,
+  IBriefVersionComparisonService,
+  IMessyChatCleanerService,
+  MessyChatExtraction,
+  MessyChatInput,
+  MessyChatResponse,
   ProjectContextInput,
   SerializedAIError,
   TokenUsage,
+  VerifiedChatEvidence,
+  VoiceMetadataInput,
 } from "./types/contracts";
