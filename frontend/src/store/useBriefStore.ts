@@ -1432,8 +1432,7 @@ export const useBriefStore = create<BriefStoreState>((set, get) => ({
         return null;
       }
       const isConflict =
-        error instanceof ApiError &&
-        (error.status === 409 || error.code === 'VERSION_CONFLICT');
+        error instanceof ApiError && error.code === 'VERSION_CONFLICT';
       set({
         isSavingProject: false,
         saveProjectConflict: isConflict,
@@ -1515,8 +1514,7 @@ export const useBriefStore = create<BriefStoreState>((set, get) => ({
       set({
         isSavingProject: false,
         saveProjectConflict:
-          error instanceof ApiError &&
-          (error.status === 409 || error.code === 'VERSION_CONFLICT'),
+          error instanceof ApiError && error.code === 'VERSION_CONFLICT',
         saveProjectDuplicate: false,
         saveProjectError:
           error instanceof Error

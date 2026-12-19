@@ -212,6 +212,12 @@ function buildFriendlyErrorMessage(
         'An identical saved brief already exists for this project.'
       );
     }
+    if (code === 'IDEMPOTENCY_CONFLICT') {
+      return (
+        baseMessage ||
+        'This project already exists but cannot be reused for this save. Refresh your projects and try again.'
+      );
+    }
     return (
       baseMessage ||
       'This action conflicts with the current server state. Refresh and try again.'
