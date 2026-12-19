@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { MessageSquareQuote } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { CopyButton } from '@/components/ui/copy-button';
 import { cn } from '@/lib/utils';
@@ -72,7 +72,21 @@ function buildHighlightedSegments(
 const HIGHLIGHT_STYLES: Record<HighlightSpan['category'], string> = {
   confirmed: 'bg-emerald-100/80 text-emerald-950 border-b-2 border-emerald-500',
   unclear: 'bg-amber-100/80 text-amber-950 border-b-2 border-amber-500',
+  vagueness: 'bg-orange-100/80 text-orange-950 border-b-2 border-dashed border-orange-500',
   contradiction: 'bg-rose-100/80 text-rose-950 border-b-2 border-rose-500',
+};
+
+const HIGHLIGHT_BADGE_PROPS: Record<
+  HighlightSpan['category'],
+  { variant: BadgeProps['variant']; className?: string }
+> = {
+  confirmed: { variant: 'confirmed' },
+  unclear: { variant: 'unclear' },
+  vagueness: {
+    variant: 'outline',
+    className: 'border-orange-200/90 bg-orange-50 text-orange-800',
+  },
+  contradiction: { variant: 'missing' },
 };
 
 export function OriginalRequestViewer({
@@ -125,6 +139,7 @@ export function OriginalRequestViewer({
               { id: 'all', label: 'All Highlights' },
               { id: 'confirmed', label: 'Confirmed' },
               { id: 'unclear', label: 'Unclear' },
+              { id: 'vagueness', label: 'Vagueness' },
               { id: 'contradiction', label: 'Tension / Risk' },
             ] as const
           ).map((tab) => (
@@ -178,13 +193,8 @@ export function OriginalRequestViewer({
           <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Badge
-                variant={
-                  activeHighlight.category === 'confirmed'
-                    ? 'confirmed'
-                    : activeHighlight.category === 'unclear'
-                      ? 'unclear'
-                      : 'missing'
-                }
+                variant={HIGHLIGHT_BADGE_PROPS[activeHighlight.category].variant}
+                className={HIGHLIGHT_BADGE_PROPS[activeHighlight.category].className}
               >
                 {activeHighlight.label}
               </Badge>

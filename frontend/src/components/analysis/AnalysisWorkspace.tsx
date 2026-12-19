@@ -1,9 +1,17 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookmarkCheck,
+  BookmarkPlus,
   CheckCircle2,
   CircleHelp,
   FileSearch,
+  FolderKanban,
+  History,
+  Loader2,
+  RefreshCw,
+  Save,
   Sparkles,
 } from 'lucide-react';
 import { CopyBriefPdfButton } from '@/components/analysis/CopyBriefPdfButton';
@@ -15,6 +23,8 @@ import { RequirementSectionCard } from '@/components/analysis/RequirementSection
 import { SummaryStatsCards } from '@/components/analysis/SummaryStatsCards';
 import { TechStackRecommendations } from '@/components/analysis/TechStackRecommendations';
 import { VaguenessIndicators } from '@/components/analysis/VaguenessIndicators';
+import { ProjectVersionsModal } from '@/components/history/ProjectVersionsModal';
+import { SaveProjectDialog } from '@/components/history/SaveProjectDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -23,7 +33,27 @@ import { formatCompleteBrief } from '@/lib/formatBrief';
 import { useBriefStore } from '@/store/useBriefStore';
 
 export function AnalysisWorkspace() {
-  const { analysis, status, errorMessage, setActiveWorkspace, analyzeRequest } = useBriefStore();
+  const {
+    analysis,
+    status,
+    errorMessage,
+    activeSavedProject,
+    activeProjectVersion,
+    isViewingHistoricalVersion,
+    historicalVersionView,
+    openingProjectId,
+    isSavingProject,
+    saveProjectError,
+    saveProjectConflict,
+    saveProjectSuccessMessage,
+    setActiveWorkspace,
+    analyzeRequest,
+    openSavedProject,
+    saveChangesToActiveProject,
+    clearSaveStatus,
+  } = useBriefStore();
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [showVersionsModal, setShowVersionsModal] = useState(false);
 
   if (status === 'analyzing') {
     return (
@@ -122,6 +152,19 @@ export function AnalysisWorkspace() {
             <Badge variant="teal" className="tabular-nums">
               {analysis.confidenceScore ?? "N/A"}{analysis.confidenceScore !== null && "%"} Clarity Score
             </Badge>
+            {activeSavedProject &&
+              (isViewingHistoricalVersion ? (
+                <Badge variant="unclear" className="text-[11px]">
+                  <History className="h-3 w-3" />
+                  Historical Snapshot &middot; v
+                  {historicalVersionView?.version ?? activeProjectVersion}
+                </Badge>
+              ) : (
+                <Badge variant="confirmed" className="text-[11px]">
+                  <BookmarkCheck className="h-3 w-3" />
+                  Saved{activeProjectVersion ? ` · v${activeProjectVersion}` : ''}
+                </Badge>
+              ))}
             {analysis.isMockPreview ? (
               <Badge variant="outline" className="text-[11px]">
                 Sample / Mock Preview · Backend AI Pending
@@ -168,6 +211,48 @@ export function AnalysisWorkspace() {
             <ArrowLeft className="h-3.5 w-3.5" />
             Edit Request
           </Button>
+          {activeSavedProject ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowVersionsModal(true)}
+              >
+                <History className="h-3.5 w-3.5 text-teal-600" />
+                Versions
+              </Button>
+              {!isViewingHistoricalVersion && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isSavingProject}
+                  onClick={() => void saveChangesToActiveProject()}
+                >
+                  {isSavingProject ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5 text-teal-600" />
+                  )}
+                  {isSavingProject ? 'Saving...' : 'Save Changes'}
+                </Button>
+              )}
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                clearSaveStatus();
+                setShowSaveDialog(true);
+              }}
+            >
+              <BookmarkPlus className="h-3.5 w-3.5 text-teal-600" />
+              Save to History
+            </Button>
+          )}
           <CopyButton
             text={formatCompleteBrief(analysis)}
             label="Copy Complete Brief"
@@ -178,6 +263,101 @@ export function AnalysisWorkspace() {
           <CopyBriefPdfButton analysis={analysis} />
         </div>
       </div>
+
+      {isViewingHistoricalVersion && historicalVersionView && (
+        <div
+          role="status"
+          className="flex flex-col justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-950 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-2.5">
+            <History className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Viewing historical snapshot: {historicalVersionView.projectName} &middot;{' '}
+                {historicalVersionView.briefTitle} (v{historicalVersionView.version})
+              </p>
+              <p className="text-xs text-amber-800">
+                {historicalVersionView.isDifferentBrief
+                  ? 'This snapshot belongs to another brief in this project. Saving is disabled while viewing a historical snapshot to avoid overwriting the active brief.'
+                  : `Read-only historical view${
+                      historicalVersionView.latestVersion
+                        ? ` (latest saved version is v${historicalVersionView.latestVersion})`
+                        : ''
+                    }. Saving is disabled until you return to the latest version.`}
+              </p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={openingProjectId === historicalVersionView.projectId}
+            onClick={() =>
+              void openSavedProject(historicalVersionView.projectId, 'analysis')
+            }
+            className="shrink-0 border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+          >
+            {openingProjectId === historicalVersionView.projectId ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading Latest...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Return to Latest Version
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+
+      {saveProjectSuccessMessage && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+        >
+          <span className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            {saveProjectSuccessMessage}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setActiveWorkspace('history')}
+          >
+            <FolderKanban className="h-3.5 w-3.5" />
+            View History
+          </Button>
+        </div>
+      )}
+
+      {!showSaveDialog && !showVersionsModal && saveProjectError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+        >
+          <span>{saveProjectError}</span>
+          <div className="flex items-center gap-2">
+            {saveProjectConflict && activeSavedProject && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void openSavedProject(activeSavedProject.id, 'analysis')}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reload Latest
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={clearSaveStatus}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {status === 'error' && errorMessage && (
         <div
@@ -252,6 +432,19 @@ export function AnalysisWorkspace() {
 
       {/* 10–11. Editable Project Brief & Complete Copy Controls */}
       <ProjectBriefEditor analysis={analysis} />
+
+      <SaveProjectDialog
+        open={showSaveDialog}
+        onClose={() => setShowSaveDialog(false)}
+      />
+
+      <ProjectVersionsModal
+        open={showVersionsModal}
+        projectId={activeSavedProject?.id ?? null}
+        projectName={activeSavedProject?.name ?? analysis.brief.projectTitle}
+        currentVersion={activeProjectVersion}
+        onClose={() => setShowVersionsModal(false)}
+      />
     </section>
   );
 }

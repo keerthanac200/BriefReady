@@ -37,19 +37,28 @@ export async function getCurrentSession() {
 }
 
 export function listenToAuthChanges(
-  callback: (session: Awaited<ReturnType<typeof getCurrentSession>>) => void
+  callback: (
+    session: Awaited<ReturnType<typeof getCurrentSession>>,
+    event: string
+  ) => void
 ) {
-  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-    callback(session);
+  const { data } = supabase.auth.onAuthStateChange((event, session) => {
+    callback(session, event);
   });
 
   return data.subscription;
 }
 
 export async function sendPasswordResetEmail(email: string) {
-  const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: 'https://briefready-nextorbit.netlify.app/reset-password',
-  });
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/reset-password`
+      : undefined;
+
+  const { error } = await supabase.auth.resetPasswordForEmail(
+    email,
+    redirectTo ? { redirectTo } : undefined
+  );
 
   if (error) throw error;
 }

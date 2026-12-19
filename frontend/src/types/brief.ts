@@ -1,6 +1,6 @@
 export type AnalysisStatus = 'idle' | 'analyzing' | 'ready' | 'error';
 
-export type WorkspaceView = 'request' | 'analysis';
+export type WorkspaceView = 'request' | 'cleaner' | 'voice' | 'analysis' | 'history';
 
 export type PriorityLevel = 'high' | 'medium' | 'low';
 
@@ -37,13 +37,15 @@ export interface VaguenessIndicator {
 export interface HighlightSpan {
   id: string;
   quote: string;
-  category: 'confirmed' | 'unclear' | 'contradiction';
+  category: 'confirmed' | 'unclear' | 'vagueness' | 'contradiction';
   label: string;
   note: string;
 }
 
 export interface DeliverableItem {
   id: string;
+  taskId?: string | null;
+  checklistItemId?: string | null;
   title: string;
   phase: 'Discovery' | 'Design' | 'Engineering' | 'QA & Launch';
   completed: boolean;

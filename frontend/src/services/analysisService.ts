@@ -1,4 +1,5 @@
 import { buildMockAnalysis } from '@/data/mockAnalysis';
+import { ApiError, apiRequest, sanitizeOptionalMetadata } from '@/services/apiClient';
 import type {
   AnalysisResult,
   ClarificationQuestion,
@@ -9,6 +10,72 @@ import type {
   TechRecommendation,
   VaguenessIndicator,
 } from '@/types/brief';
+import type {
+  BriefInputSource,
+  VoiceAnalysisMetadata,
+} from '@/types/voice';
+
+export const MIN_ANALYZE_REQUEST_LENGTH = 20;
+export const MAX_ANALYZE_REQUEST_LENGTH = 15000;
+export const MAX_ADDITIONAL_CONTEXT_LENGTH = 5000;
+export const ADDITIONAL_CONTEXT_SEPARATOR = '\n\nAdditional context:\n';
+
+export function getCombinedAnalyzeLength(
+  rawRequest: string,
+  additionalContext?: string
+): number {
+  const trimmedRequest = rawRequest.trim();
+  if (!trimmedRequest) return 0;
+  const trimmedContext = additionalContext?.trim();
+  if (!trimmedContext) return trimmedRequest.length;
+  return (
+    trimmedRequest.length +
+    ADDITIONAL_CONTEXT_SEPARATOR.length +
+    trimmedContext.length
+  );
+}
+
+export function getMaxRawRequestLengthForContext(
+  additionalContext?: string
+): number {
+  const trimmedContext = additionalContext?.trim();
+  if (!trimmedContext) return MAX_ANALYZE_REQUEST_LENGTH;
+  return Math.max(
+    0,
+    MAX_ANALYZE_REQUEST_LENGTH -
+      ADDITIONAL_CONTEXT_SEPARATOR.length -
+      trimmedContext.length
+  );
+}
+
+export function buildAnalyzeLimitMessage(
+  rawRequest: string,
+  additionalContext?: string,
+  subjectLabel = 'Project request'
+): string {
+  const trimmedRequest = rawRequest.trim();
+  const trimmedContext = additionalContext?.trim();
+  const combinedLength = getCombinedAnalyzeLength(trimmedRequest, trimmedContext);
+  if (!trimmedContext) {
+    return `${subjectLabel} exceeds the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit (${trimmedRequest.length.toLocaleString()} characters). Please shorten it before analyzing.`;
+  }
+  if (trimmedContext.length > MAX_ADDITIONAL_CONTEXT_LENGTH) {
+    return `Additional context exceeds the ${MAX_ADDITIONAL_CONTEXT_LENGTH.toLocaleString()}-character limit (${trimmedContext.length.toLocaleString()} characters). Please shorten it before analyzing.`;
+  }
+  const maxRawLength = getMaxRawRequestLengthForContext(trimmedContext);
+  const overBy = combinedLength - MAX_ANALYZE_REQUEST_LENGTH;
+  return `${subjectLabel} plus additional context reaches ${combinedLength.toLocaleString()} characters, exceeding the ${MAX_ANALYZE_REQUEST_LENGTH.toLocaleString()}-character limit by ${overBy.toLocaleString()} characters (max ${maxRawLength.toLocaleString()} request characters with this context). Please shorten it before analyzing.`;
+}
+
+const HIGHLIGHT_CATEGORY_MAP: Record<
+  BackendBriefIntelligence['evidenceHighlights'][number]['tagType'],
+  HighlightSpan['category']
+> = {
+  confirmed: 'confirmed',
+  unclear: 'unclear',
+  vagueness: 'vagueness',
+  contradiction: 'contradiction',
+};
 
 interface BackendEvidenceItem {
   quote: string;
@@ -119,6 +186,7 @@ interface BackendContractAnalysis {
   title: string;
   summary: string;
   problemStatement: string;
+  targetAudience?: string;
   goals: string[];
   scope: { inScope: string[]; outOfScope: string[] };
   requirements: Array<{
@@ -129,7 +197,14 @@ interface BackendContractAnalysis {
   }>;
   deliverables: Array<{
     title: string;
+    description?: string;
+    acceptanceCriteria?: string[];
     estimatedEffort?: string;
+  }>;
+  checklist?: Array<{
+    label: string;
+    category?: string;
+    isRequired?: boolean;
   }>;
   assumptions: string[];
   openQuestions: string[];
@@ -145,63 +220,107 @@ interface BackendContractAnalysis {
   };
 }
 
-interface BackendAnalyzeEnvelope {
-  success: boolean;
-  data?: {
-    analysis: BackendContractAnalysis;
-    intelligence?: BackendBriefIntelligence;
-  };
-  error?: {
-    code?: string;
-    message?: string;
-  };
+interface BackendAnalyzeData {
+  analysis: BackendContractAnalysis;
+  intelligence?: BackendBriefIntelligence;
+  saved?: boolean;
+  projectId?: string;
+  briefId?: string;
+}
+
+export interface AnalyzeRequestOptions {
+  projectTitle?: string;
+  clientName?: string;
+  projectType?: string;
+  additionalContext?: string;
+  inputSource?: BriefInputSource;
+  voiceMetadata?: VoiceAnalysisMetadata;
+  /** Internal UI baseline to recompute wasTranscriptEdited if edited in Request Editor. */
+  voiceTranscriptBaseline?: string | null;
 }
 
 /**
  * Frontend analysis service boundary.
- * Calls the secure backend POST /api/briefs/analyze endpoint by default
- * (never holding or exposing GEMINI_API_KEY in browser code).
+ * Calls POST /api/briefs/analyze (optionalAuth) with save: false for normal analysis.
  */
 export async function analyzeProjectRequest(
   rawRequest: string,
-  sampleId: string | null
+  sampleId: string | null,
+  options: AnalyzeRequestOptions = {}
 ): Promise<AnalysisResult> {
   const trimmedRequest = rawRequest.trim();
+  const trimmedContext = options.additionalContext?.trim();
+
+  if (trimmedRequest.length < MIN_ANALYZE_REQUEST_LENGTH) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `Please provide at least ${MIN_ANALYZE_REQUEST_LENGTH} characters of project context so BriefReady can extract meaningful requirements.`
+    );
+  }
+
+  if (
+    (trimmedContext && trimmedContext.length > MAX_ADDITIONAL_CONTEXT_LENGTH) ||
+    getCombinedAnalyzeLength(trimmedRequest, trimmedContext) > MAX_ANALYZE_REQUEST_LENGTH
+  ) {
+    throw new ApiError(
+      400,
+      'AI_INPUT_VALIDATION_ERROR',
+      buildAnalyzeLimitMessage(trimmedRequest, trimmedContext)
+    );
+  }
 
   if (import.meta.env.VITE_USE_MOCK_ANALYSIS === 'true') {
     await new Promise((resolve) => setTimeout(resolve, 600));
     return buildMockAnalysis(trimmedRequest, sampleId ?? null);
   }
 
-  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/api/briefs/analyze`;
+  const requestBody: Record<string, unknown> = {
+    rawRequest: trimmedRequest,
+    save: false,
+    inputSource: options.inputSource ?? 'text',
+  };
+  const projectTitle = sanitizeOptionalMetadata(options.projectTitle, 160);
+  const clientName = sanitizeOptionalMetadata(options.clientName, 120);
+  const projectType = sanitizeOptionalMetadata(options.projectType, 80);
 
-  const response = await fetch(endpoint, {
+  if (projectTitle) requestBody.projectTitle = projectTitle;
+  if (clientName) requestBody.clientName = clientName;
+  if (projectType) requestBody.projectType = projectType;
+  if (trimmedContext) {
+    requestBody.additionalContext = trimmedContext;
+  }
+  if (requestBody.inputSource === 'voice_transcript' && options.voiceMetadata) {
+    const sanitizedVoiceMeta: VoiceAnalysisMetadata = {};
+    if (typeof options.voiceMetadata.wasTranscriptEdited === 'boolean') {
+      sanitizedVoiceMeta.wasTranscriptEdited = options.voiceMetadata.wasTranscriptEdited;
+    }
+    const normalizedLang = sanitizeOptionalMetadata(options.voiceMetadata.language, 20);
+    if (normalizedLang) {
+      sanitizedVoiceMeta.language = normalizedLang;
+    }
+    if (
+      typeof options.voiceMetadata.durationSeconds === 'number' &&
+      Number.isFinite(options.voiceMetadata.durationSeconds) &&
+      options.voiceMetadata.durationSeconds >= 0 &&
+      options.voiceMetadata.durationSeconds <= 7200
+    ) {
+      sanitizedVoiceMeta.durationSeconds = options.voiceMetadata.durationSeconds;
+    }
+    if (Object.keys(sanitizedVoiceMeta).length > 0) {
+      requestBody.voiceMetadata = sanitizedVoiceMeta;
+    }
+  }
+
+  const { data } = await apiRequest<BackendAnalyzeData>('/api/briefs/analyze', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      rawRequest: trimmedRequest,
-      save: false,
-    }),
+    auth: 'optional',
+    body: JSON.stringify(requestBody),
   });
 
-  let payload: BackendAnalyzeEnvelope;
-  try {
-    payload = (await response.json()) as BackendAnalyzeEnvelope;
-  } catch {
-    throw new Error(`Unexpected response from analysis API (HTTP ${response.status}).`);
-  }
-
-  if (!response.ok || !payload.success || !payload.data) {
-    throw new Error(
-      payload.error?.message ??
-        `Unable to analyze project request (HTTP ${response.status}).`
-    );
-  }
-
-  const { analysis, intelligence } = payload.data;
+  const { analysis, intelligence } = data;
   if (intelligence) {
-    return mapIntelligenceToUiResult(trimmedRequest, sampleId, intelligence);
+    return mapIntelligenceToUiResult(trimmedRequest, sampleId, intelligence, analysis);
   }
 
   return mapContractFallbackToUiResult(trimmedRequest, sampleId, analysis);
@@ -210,7 +329,8 @@ export async function analyzeProjectRequest(
 function mapIntelligenceToUiResult(
   originalRequest: string,
   sampleId: string | null,
-  intel: BackendBriefIntelligence
+  intel: BackendBriefIntelligence,
+  analysisContract?: BackendContractAnalysis
 ): AnalysisResult {
   const confirmedRequirements: RequirementItem[] = intel.requirements.confirmed.map((req) => ({
     id: req.id,
@@ -244,12 +364,7 @@ function mapIntelligenceToUiResult(
     .map((h, index) => ({
       id: `${h.targetId}-${index}`,
       quote: h.quote,
-      category:
-        h.tagType === 'confirmed'
-          ? 'confirmed'
-          : h.tagType === 'unclear'
-            ? 'unclear'
-            : 'contradiction',
+      category: HIGHLIGHT_CATEGORY_MAP[h.tagType] ?? 'unclear',
       label: h.label,
       note: 'Verified verbatim quote from original client request.',
     }));
@@ -377,7 +492,7 @@ function mapIntelligenceToUiResult(
         nextStepParts.join('\n\n') || 'Confirm open clarification questions with the client.',
     },
     isMockPreview: false,
-    modelUsed: intel.meta.modelUsed,
+    modelUsed: intel.meta.modelUsed ?? analysisContract?.modelMetadata?.model,
     verifiedQuoteRate: intel.meta.verifiedQuoteRate,
     unverifiedWarningsCount: intel.unverifiedClaimWarnings.length,
   };
@@ -388,6 +503,24 @@ function mapContractFallbackToUiResult(
   sampleId: string | null,
   analysis: BackendContractAnalysis
 ): AnalysisResult {
+  const scopeParts: string[] = [];
+  if (analysis.scope.inScope.length > 0) {
+    scopeParts.push(`Confirmed Scope:\n• ${analysis.scope.inScope.join('\n• ')}`);
+  }
+  if (analysis.scope.outOfScope.length > 0) {
+    scopeParts.push(`Out of Scope:\n• ${analysis.scope.outOfScope.join('\n• ')}`);
+  }
+
+  const nextStepParts: string[] = [];
+  if (analysis.assumptions.length > 0) {
+    nextStepParts.push(`Assumptions:\n• ${analysis.assumptions.join('\n• ')}`);
+  }
+  if (analysis.risks.length > 0) {
+    nextStepParts.push(
+      `Risks:\n• ${analysis.risks.map((r) => `${r.description} (${r.severity})`).join('\n• ')}`
+    );
+  }
+
   return {
     id: `analysis-${Date.now()}`,
     sourceLabel: sampleId ? `Sample: ${sampleId}` : 'Live AI Analysis',
@@ -406,7 +539,14 @@ function mapContractFallbackToUiResult(
     unclearRequirements: [],
     missingInformation: [],
     highlights: [],
-    vaguenessIndicators: [],
+    vaguenessIndicators: analysis.risks.map((risk, index) => ({
+      id: `risk-${index + 1}`,
+      type: 'vagueness' as const,
+      phrase: risk.description,
+      explanation: risk.description,
+      severity: risk.severity === 'critical' ? 'high' : risk.severity,
+      recommendation: risk.mitigation ?? 'Confirm mitigation with client.',
+    })),
     deliverables: analysis.deliverables.map((del, index) => ({
       id: `del-${index + 1}`,
       title: del.title,
@@ -426,9 +566,9 @@ function mapContractFallbackToUiResult(
     brief: {
       projectTitle: analysis.title,
       executiveSummary: analysis.summary,
-      scopeOverview: analysis.scope.inScope.join('\n• '),
-      timelineAndBudget: 'Not specified',
-      nextSteps: [...analysis.assumptions, ...analysis.risks.map((r) => `Risk: ${r.description}`)].join("\n"),
+      scopeOverview: scopeParts.join('\n\n') || analysis.problemStatement,
+      timelineAndBudget: analysis.problemStatement || 'Not specified',
+      nextSteps: nextStepParts.join('\n\n') || 'Confirm open questions with the client.',
     },
     isMockPreview: false,
     modelUsed: analysis.modelMetadata?.model,
